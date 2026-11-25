@@ -1,10 +1,12 @@
-# Short scripts that generate designable search trees results
+# Short scripts that generate designable search trees results, with the legacy search of
+# lib/designabletargettree.jl. The search of explore/designabletargettree_vmf.jl, which
+# run/regenerate_vmf_searches.jl runs, has replaced it.
 
 using Roly, Crafts, Clarabel, Convex, JLD2
-include("../lib/paths.jl")
-include("../lib/targetmatrices.jl")
-include("../lib/polyformfrommatrix.jl")
-include("../lib/designabletargettree.jl")
+include("../../../lib/paths.jl")
+include("../../../lib/targetmatrices.jl")
+include("../../../lib/polyformfrommatrix.jl")
+include("../../../lib/designabletargettree.jl")
 
 using Logging # Prevents warnings from optimizer
 global_logger(ConsoleLogger(stderr, Logging.Error))
@@ -38,7 +40,7 @@ chirality_matching = Dict(("I", "J") => ("I", "L"),
 all_tetros = Dict(key => polyform_from_matrix(value, UnitSquare) for (key, value) in TargetInstantiators.SQMATS["tetrominoes"])
 
 # tetro_results = Dict()
-@load datapath("tetro-pairs.jld2") tetro_results
+@load datapath("explore", "legacy", "tetro-pairs.jld2") tetro_results
 
 for pair in distinct_pairs
     if !haskey(tetro_results, pair)
@@ -47,7 +49,7 @@ for pair in distinct_pairs
         tetro_results[pair] = @time create_designs_target(targets, UnitSquare;
                                                         maxsize = 30, maxpolys = 3000,
                                                         greed = 3, verbose = true)
-        @save datapath("tetro-pairs.jld2") tetro_results
+        @save datapath("explore", "legacy", "tetro-pairs.jld2") tetro_results
     end
 end
 
@@ -56,7 +58,7 @@ for (key, value) in chirality_matching
                             tetro_results[key][2])
 end
 
-@save datapath("tetro-pairs.jld2") tetro_results
+@save datapath("explore", "legacy", "tetro-pairs.jld2") tetro_results
 
 # All digits (not greedy).
 # - Equivalent targets (i.e. 2 and 5, 6 and 9) are skipped.

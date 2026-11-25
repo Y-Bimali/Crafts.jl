@@ -175,7 +175,8 @@ function _search_designs_target_heuristics(seed::BindingRules, targets::Abstract
         checks = Vector{Union{NTuple{3,Bool},Nothing}}(nothing, length(new_systems))
         # :greedy hands out one refinement at a time, so the slow ones do not pile up on one thread.
         @threads :greedy for i in eachindex(new_systems)
-            valids[i], scores[i] = evaluate_bounded(new_systems[i]; maxsize, maxpolys, isbounded_check)
+            status, nstr, _ = enumerate_bounded(new_systems[i]; maxsize, maxpolys, isbounded_check, keep=false)
+            valids[i], scores[i] = status == Bounded, status == Bounded ? -nstr : 0.0
         end
         full, selected = isnothing(known) ? (fill(missing, length(new_systems)), nothing) :
                          _known_full(known, m, new_forms, valids, scores, greed)

@@ -222,6 +222,47 @@
         @test !isdesignable(asys, [4, 5]; optimizer=opt, refine=true)
     end
 
+    # Clarabel, an interior point method behind MathOptInterface's bridges, and HiGHS, a simplex method
+    # that takes the LP as it is built, as the scripts run it
+    hullopts = ["Clarabel" => opt,
+                "HiGHS" => Convex.MOI.OptimizerWithAttributes(HiGHS.Optimizer, "presolve" => "off")]
+    @testset "designable_hull, $name" for (name, hullopt) in hullopts
+        # the two dimers drag the trimer in with them, as in the isdesignable tests, and with it the
+        # middle monomer: the dimers' rows sum to the trimer's plus the monomer's, so holding the dimers
+        # at zero and the rest at or below it puts both of those at zero too
+        @test designable_hull(asys, [4, 5]; optimizer=hullopt) == [2, 4, 5, 6]
+        @test designable_hull(asys, trimer; optimizer=hullopt) == [trimer]
+        @test designable_hull(M, [6, 5, 5]; optimizer=hullopt) == [5, 6]
+        @test designable_hull(M, axes(M, 1); optimizer=hullopt) == collect(axes(M, 1))
+
+        # the slacks are 0 on the hull and 1 off it, up to the solver's tolerance
+        hull, t, status = designable_hull(asys, [4, 5]; optimizer=hullopt, slacks=true)
+        @test hull == [2, 4, 5, 6]
+        @test status == Convex.MOI.OPTIMAL
+        @test length(t) == size(M, 1)
+        @test all(k -> isapprox(t[k], k in hull ? 0 : 1; atol=1e-6), axes(M, 1))
+        @test designable_hull(M, axes(M, 1); optimizer=hullopt, slacks=true) == (collect(axes(M, 1)), zeros(size(M, 1)), Convex.MOI.OPTIMAL)
+
+        # over every target set: the hull holds the targets, is designable, is the targets exactly when
+        # they are designable, and lies within every designable set holding them, so it is the smallest
+        subsets = [findall(i -> (k >> (i - 1)) & 1 == 1, axes(M, 1)) for k in 1:(2^size(M, 1) - 1)]
+        designable = [s for s in subsets if isdesignable(M, s; optimizer=opt)]
+        for s in subsets
+            hull = designable_hull(M, s; optimizer=hullopt)
+            @test issubset(s, hull)
+            @test hull in designable
+            @test (hull == s) == (s in designable)
+            @test all(issubset(hull, d) for d in designable if issubset(s, d))
+        end
+    end
+
+    @testset "designable_hull optimizer" begin
+        # HiGHS is used as it is, and Clarabel, which needs its constraints reformulated, behind bridges
+        ext = Base.get_extension(Crafts, :CraftsConvexExt)
+        @test ext._lpoptimizer(last(hullopts[2])) isa HiGHS.Optimizer
+        @test ext._lpoptimizer(opt) isa Convex.MOI.Bridges.AbstractBridgeOptimizer
+    end
+
     @testset "preprocessing" begin
         mask, elements, newidxs = Crafts._preprocessdesign(M, [4])
         # the dimer of species 1 and 2 uses neither species 3 nor the second bond

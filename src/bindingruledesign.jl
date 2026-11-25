@@ -78,13 +78,16 @@ species, exactly when their canonical graphs are equal, so comparing these forms
 outright rather than through an id. The mirror is the transposed graph, since mirroring reverses the
 site cycle of every species. Storing both forms but querying only the first lets a single lookup
 recognize a rule set already seen in either handedness.
+
+With `perm`, returns `(g, mirror, perm)` instead, `perm` being the permutation `canonize!` used for
+the first graph, as `get_map_from_perm` takes it.
 """
-function _canonicalforms(rules::BindingRules)
+function _canonicalforms(rules::BindingRules; perm::Bool=false)
     g = graphrep(rules)
     mirror = NautyDiGraph(permutedims(adjacency_matrix(g)); vertex_labels=labels(g))
-    canonize!(g)
+    p = canonize!(g)
     canonize!(mirror)
-    return g, mirror
+    return perm ? (g, mirror, p) : (g, mirror)
 end
 
 """

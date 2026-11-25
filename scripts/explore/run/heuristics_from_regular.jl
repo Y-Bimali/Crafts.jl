@@ -1,6 +1,7 @@
-# For tetromino pairs already searched with the full designability check by run/tetro_pairs.jl, the
-# plain searches steered by `single` and by `exact` instead, each compared with the full one, and the
-# output of the heuristics search of dtt_heuristics.jl rebuilt from all three.
+# For tetromino pairs already searched with the full designability check by
+# explore/run/legacy/tetro_pairs.jl, the plain searches steered by `single` and by `exact` instead, each
+# compared with the full one, and the output of the heuristics search of dtt_heuristics.jl rebuilt from
+# all three.
 #
 # The rebuild replays the full search, so it computes only the checks the three searches leave open:
 # the full check passed the rule sets the full search kept, and failed those it would have kept had
@@ -27,7 +28,8 @@ include("../dtt_heuristics.jl")
 using Logging # Prevents warnings from optimizer
 global_logger(ConsoleLogger(stderr, Logging.Error))
 
-# As in run/tetro_pairs.jl, which made the full searches, and explore/run/heuristic_comparison.jl.
+# As in explore/run/legacy/tetro_pairs.jl, which made the full searches, and
+# explore/run/heuristic_comparison.jl.
 const PAIRS = (; maxsize=30, maxpolys=3000, greed=3)
 
 sqtarget(group, name) = polyform_from_matrix(TargetInstantiators.SQMATS[group][name], UnitSquare)
@@ -35,7 +37,7 @@ loadresults(path, name) = isfile(path) ? load(path, name) : Dict{Any,Any}()
 
 tetropairs = [("I", "J")]
 
-full_results = load(datapath("tetro-pairs.jld2"), "tetro_results")
+full_results = load(datapath("explore", "legacy", "tetro-pairs.jld2"), "tetro_results")
 regular_path = datapath("explore", "regular-tetro-pairs.jld2")
 regular = loadresults(regular_path, "results")
 heuristics_path = datapath("explore", "heuristics-tetro-pairs.jld2")

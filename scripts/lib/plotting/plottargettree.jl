@@ -68,18 +68,25 @@ const TITLE_ROWGAP = 6
 
 # The number of structures p and the number of species n of each rule set of the tree, the values its
 # point is colored by under `colorby` with their label, and the tree's number of levels.
-function _target_tree_data(rules::AbstractVector{<:BindingRules}, tree::AbstractGraph, colorby::Symbol)
+function _target_tree_data(rules::AbstractVector{<:BindingRules}, tree::AbstractGraph, colorby::Symbol;
+                           counts=nothing, maxsizes=nothing)
     colorby in (:bonds, :maxsize, :multiplicity) ||
         throw(ArgumentError("colorby must be :bonds, :maxsize or :multiplicity, got :$colorby"))
     nv(tree) == length(rules) ||
         throw(ArgumentError("tree has $(nv(tree)) vertices but there are $(length(rules)) rule sets"))
 
-    ps = zeros(Int, length(rules))
-    maxsizes = zeros(Int, length(rules))
-    @threads for i in eachindex(rules)
-        result = polyenum(rules[i])
-        ps[i], maxsizes[i] = result.n, result.maxsize
+    # Enumerated only for what was not given: the counts, or the sizes when coloring by them.
+    if isnothing(counts) || colorby == :maxsize && isnothing(maxsizes)
+        ps, sizes = zeros(Int, length(rules)), zeros(Int, length(rules))
+        @threads for i in eachindex(rules)
+            result = polyenum(rules[i])
+            ps[i], sizes[i] = result.n, result.maxsize
+        end
+        counts = something(counts, ps)
+        maxsizes = something(maxsizes, sizes)
     end
+    length(counts) == length(rules) || throw(ArgumentError("$(length(counts)) counts for $(length(rules)) rule sets"))
+    ps = collect(Int, counts)
     ns = nspecies.(rules)
 
     multiplicity = Dict{Tuple{Int,Int},Int}()
@@ -171,7 +178,8 @@ end
 
 """
     plot_target_tree(rules, tree; colorby=:bonds, maxpolys=nothing, title="Designable Search Tree",
-                     filename=nothing, colormap=:viridis, figsize=nothing, target=nothing)
+                     filename=nothing, colormap=:viridis, figsize=nothing, target=nothing, counts=nothing,
+                     maxsizes=nothing)
 
 Plot the tree of rule sets returned by `create_designs_target`, `rules` being the rule sets and `tree`
 the graph on their indices.
@@ -193,6 +201,11 @@ their relative sizes across plots.
 
 A `title` of `nothing` leaves the plot without one.
 
+`counts`, the number of structures of each rule set, and `maxsizes`, the size of each one's largest, as a
+search that enumerated them keeps them, are taken as given, so that the rule sets are enumerated only for
+what is missing: without `counts`, or without `maxsizes` when `colorby=:maxsize`. Without them every rule
+set is enumerated with `polyenum` uncapped, which a large tree makes slow.
+
 Returns the figure, after saving it to `filename` with CairoMakie if given. The REPL shows it in a
 GLMakie window unless the call ends in `;`, elsewhere `display` it to get one.
 """
@@ -203,8 +216,10 @@ function plot_target_tree(rules::AbstractVector{<:BindingRules}, tree::AbstractG
                           filename=nothing,
                           colormap=:viridis,
                           figsize=nothing,
-                          target=nothing)
-    data = _target_tree_data(rules, tree, colorby)
+                          target=nothing,
+                          counts=nothing,
+                          maxsizes=nothing)
+    data = _target_tree_data(rules, tree, colorby; counts, maxsizes)
     vmin, vmax = extrema(data.colorvalues)
 
     fig = Figure(; size=something(figsize, (900, _target_tree_height(data.nlevels))))

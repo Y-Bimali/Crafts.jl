@@ -15,7 +15,7 @@ using Logging # Prevents warnings from optimizer
 global_logger(ConsoleLogger(stderr, Logging.Error))
 
 # Search parameters, as the results of create_designs_target these compare with were made: the singles
-# and the eight shape without greed, the pairs as in run/tetro_pairs.jl.
+# and the eight shape without greed, the pairs as in explore/run/legacy/tetro_pairs.jl.
 const SINGLES = (; maxsize=30, maxpolys=3000, greed=nothing)
 const PAIRS = (; maxsize=30, maxpolys=3000, greed=3)
 const EIGHTSHAPE = (; maxsize=100, maxpolys=3000, greed=nothing)

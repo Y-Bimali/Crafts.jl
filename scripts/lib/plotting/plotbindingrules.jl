@@ -543,6 +543,10 @@ function plot_polygonrules(rulesets::AbstractVector{<:BindingRules}; titles=noth
     rowheights = average(extent(2, nrows, 1))
     isnothing(width) || (unitsize = width / sum(colwidths))
 
+    # An empty last row or column of `arrangement` holds nothing to make the layout that large, so an
+    # invisible placeholder fills its corner, and its size can be set as the others are.
+    size(fig.layout) == (nrows, ncolumns) || Box(fig[nrows, ncolumns]; visible=false)
+
     # Each plot centred in its cell, with the cell's extent, so that every plot has the same scale.
     for (k, (i, j)) in enumerate(cells)
         c = minimum(boxes[k]) + widths(boxes[k]) / 2

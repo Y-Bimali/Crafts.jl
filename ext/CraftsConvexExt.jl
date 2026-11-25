@@ -3,17 +3,18 @@ module CraftsConvexExt
 using Crafts, Convex, Statistics
 using Crafts: _nspecies, _preprocessdesign, infapprox
 
+const MOI = Convex.MOI
+
 _asindices(idxs) = idxs isa Number ? [Int(idxs)] : collect(Int, idxs)
 
 # A failed solve still leaves values on the variable, and they generally violate the constraints, so
-# the status has to be checked before those values are handed back.
-function _checkstatus(problem, what)
-    status = problem.status
-    status == Convex.MOI.OPTIMAL && return nothing
-    if status in (Convex.MOI.INFEASIBLE, Convex.MOI.INFEASIBLE_OR_UNBOUNDED)
+# the termination status has to be checked before those values are handed back.
+function _checkstatus(status, what)
+    status == MOI.OPTIMAL && return nothing
+    if status in (MOI.INFEASIBLE, MOI.INFEASIBLE_OR_UNBOUNDED)
         throw(ArgumentError("no parameters satisfy the $what problem; the requested yields or " *
                             "concentration bounds cannot be met at once"))
-    elseif status == Convex.MOI.DUAL_INFEASIBLE
+    elseif status == MOI.DUAL_INFEASIBLE
         throw(ArgumentError("the $what problem is unbounded; constrain the bond energies or the " *
                             "total concentration"))
     end
@@ -130,7 +131,7 @@ function Crafts.lineardesign(M::AbstractMatrix, idxs; optimizer, preprocess=true
         x = Variable(size(M, 2))
         problem = minimize(maximum(M[others, :] * x), M[idxs, :] * x == 0, x >= -1, x <= 1)
         Convex.solve!(problem, optimizer; silent)
-        _checkstatus(problem, "lineardesign")
+        _checkstatus(problem.status, "lineardesign")
         ξ = vec([x.value;])
         residual = problem.optval
     end
@@ -145,6 +146,67 @@ function Crafts.lineardesign(M::AbstractMatrix, idxs; optimizer, preprocess=true
     end
 
     return _restore(ξ, missing_pars, infval), residual
+end
+
+# The optimizer for an LP built directly in MathOptInterface: the optimizer itself when it takes the
+# LP's constraints as they come and can be built one at a time, as HiGHS can, and otherwise behind a
+# cache and bridges, which reformulate them for any solver, Clarabel among them, at some cost.
+function _lpoptimizer(optimizer)
+    opt = MOI.instantiate(optimizer)
+    affine = MOI.ScalarAffineFunction{Float64}
+    MOI.supports_incremental_interface(opt) &&
+        MOI.supports_constraint(opt, MOI.VariableIndex, MOI.Interval{Float64}) &&
+        MOI.supports_constraint(opt, affine, MOI.EqualTo{Float64}) &&
+        MOI.supports_constraint(opt, affine, MOI.LessThan{Float64}) &&
+        MOI.supports(opt, MOI.ObjectiveFunction{affine}()) && return opt
+    return MOI.Bridges.full_bridge_optimizer(MOI.Utilities.CachingOptimizer(MOI.default_cache(opt, Float64), opt),
+                                             Float64)
+end
+
+# Row `k` of `M` as an affine function of the variables `x`, plus the variable `s` if one is given.
+function _rowfunction(M, k, x, s=nothing)
+    terms = [MOI.ScalarAffineTerm(Float64(M[k, j]), x[j]) for j in axes(M, 2) if !iszero(M[k, j])]
+    isnothing(s) || push!(terms, MOI.ScalarAffineTerm(1.0, s))
+    return MOI.ScalarAffineFunction(terms, 0.0)
+end
+
+# Built in MathOptInterface rather than Convex: on LPs this small, Convex's modeling layer took most of
+# the time, and ran one LP at a time however many threads called it.
+function Crafts.designable_hull(M::AbstractMatrix, idxs; optimizer, silent=true, slacks=false)
+    targets = sort!(unique(_asindices(idxs)))
+    others = setdiff(axes(M, 1), targets)
+    isempty(others) && return slacks ? (targets, zeros(size(M, 1)), MOI.OPTIMAL) : targets
+
+    model = _lpoptimizer(optimizer)
+    MOI.set(model, MOI.Silent(), silent)
+    ξ = MOI.add_variables(model, size(M, 2))
+    t = MOI.add_variables(model, length(others))
+    for x in t
+        MOI.add_constraint(model, x, MOI.Interval(0.0, 1.0))
+    end
+    for k in targets
+        MOI.add_constraint(model, _rowfunction(M, k, ξ), MOI.EqualTo(0.0))
+    end
+    for (i, k) in enumerate(others)
+        MOI.add_constraint(model, _rowfunction(M, k, ξ, t[i]), MOI.LessThan(0.0))
+    end
+    MOI.set(model, MOI.ObjectiveSense(), MOI.MAX_SENSE)
+    MOI.set(model, MOI.ObjectiveFunction{MOI.ScalarAffineFunction{Float64}}(),
+            MOI.ScalarAffineFunction(MOI.ScalarAffineTerm.(1.0, t), 0.0))
+    MOI.optimize!(model)
+
+    # With `slacks` the status is handed back rather than warned about. The problem is always feasible,
+    # at ξ = 0, and bounded, by t <= 1, so any status but OPTIMAL is the solver's.
+    status = MOI.get(model, MOI.TerminationStatus())
+    slacks || _checkstatus(status, "designable_hull")
+    # A failed solve can leave no values at all, and NaN then marks every slack as neither 0 nor 1.
+    tvalues = MOI.get(model, MOI.ResultCount()) > 0 ? MOI.get(model, MOI.VariablePrimal(), t) :
+              fill(NaN, length(t))
+    hull = sort!([targets; others[tvalues .< 0.5]])
+    slacks || return hull
+    tall = zeros(size(M, 1))
+    tall[others] = tvalues
+    return hull, tall, status
 end
 
 function Crafts.maxyielddesign(M::AbstractMatrix, idxs; omegas, maxdensity, relative_yields=nothing,
@@ -171,7 +233,7 @@ function Crafts.maxyielddesign(M::AbstractMatrix, idxs; omegas, maxdensity, rela
 
         problem = minimize(Convex.logsumexp(t.A * x + log.(t.s)), constraints)
         Convex.solve!(problem, optimizer; silent)
-        _checkstatus(problem, "maxyielddesign")
+        _checkstatus(problem.status, "maxyielddesign")
         ξ = vec(x.value)
         residual = problem.optval
         target_stoichiometry && _checkstoichiometry(t, ξ, N, shares)
@@ -214,7 +276,7 @@ function Crafts.minenergydesign(M::AbstractMatrix, idxs; minyield, omegas, maxde
 
         problem = minimize(energy_measure(_bondenergies(x, t.nμ, npars)), constraints)
         Convex.solve!(problem, optimizer; silent)
-        _checkstatus(problem, "minenergydesign")
+        _checkstatus(problem.status, "minenergydesign")
         ξ = vec(x.value)
         residual = problem.optval
         target_stoichiometry && _checkstoichiometry(t, ξ, N, shares)

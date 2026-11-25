@@ -37,6 +37,28 @@ function isdesignable(M::AbstractMatrix, idxs; atol=1e-6, kwargs...)
 end
 
 """
+    designable_hull(M, idxs; optimizer, silent=true, slacks=false)
+    designable_hull(asys::AssemblySystem, idxs; optimizer, silent=true, slacks=false)
+
+Return the smallest designable set containing the structures `idxs`, sorted: the structures on the
+smallest face of the cone spanned by the rows of `M` that contains the targets. So `idxs` are
+designable, as in [`isdesignable`](@ref), exactly when this is `sort(unique(idxs))`.
+
+Solves the linear program maximizing the sum of slacks `t`, with `M[idxs, :] * ξ == 0`,
+`M[k, :] * ξ + t[k] <= 0` and `0 <= t[k] <= 1` for every other structure `k`, and `ξ` free. A structure
+can be pushed below zero exactly when it lies off that face, and then, `ξ` being free to scale, as far
+as wanted, so at the optimum every slack is 0, on the face, or 1, off it, with nothing in between to
+set a tolerance for. The structures with a slack under one half are on it.
+
+With `slacks`, returns `(hull, t, status)` instead: `t` the slack of every structure, 0 for the targets,
+and `status` the solver's termination status, which is then not warned about. A slack away from 0 and 1,
+or a status other than `OPTIMAL`, means the solve went wrong.
+
+Requires `Convex` to be loaded.
+"""
+function designable_hull end
+
+"""
     maxyielddesign(M, idxs; omegas, maxdensity, optimizer, kwargs...)
     maxyielddesign(asys::AssemblySystem, idxs; maxdensity, optimizer, kwargs...)
 
@@ -86,7 +108,7 @@ loaded.
 """
 function minenergydesign end
 
-for f in (:lineardesign, :maxyielddesign, :minenergydesign)
+for f in (:lineardesign, :maxyielddesign, :minenergydesign, :designable_hull)
     @eval function $f(args...; kwargs...)
         throw(ArgumentError("`" * $(string(f)) * "` needs Convex.jl and a solver. Run " *
                             "`using Convex, Clarabel` and pass `optimizer=Clarabel.Optimizer`."))
@@ -101,6 +123,8 @@ minenergydesign(asys::AssemblySystem, idxs; kwargs...) =
     minenergydesign(compositionmatrix(asys), idxs; omegas=partitionfunctions(asys), kwargs...)
 isdesignable(asys::AssemblySystem, idxs; kwargs...) =
     isdesignable(compositionmatrix(asys), idxs; kwargs...)
+designable_hull(asys::AssemblySystem, idxs; kwargs...) =
+    designable_hull(compositionmatrix(asys), idxs; kwargs...)
 
 # Drops structures that contain bonds or particles absent from the targets, since no choice of
 # parameters can suppress them relative to the targets.

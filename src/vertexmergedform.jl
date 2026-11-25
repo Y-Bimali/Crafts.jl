@@ -64,6 +64,18 @@ Base.:(==)(a::VertexMergedForm, b::VertexMergedForm) = a.nsites == b.nsites && a
 Base.hash(vmf::VertexMergedForm, h::UInt) = hash(vmf.vertices, hash(vmf.nsites, hash(:VertexMergedForm, h)))
 
 """
+    texstring(vmf::VertexMergedForm)
+
+Return `vmf` as LaTeX math, each vertex in brackets and each species with its rotation as a subscript,
+so the form with vertices `[[(1, 0)], [(2, 0), (3, 2)]]` gives `"[1_{0}],[2_{0},3_{2}]"`.
+
+The string is a plain `String` without `\$` delimiters, so it can be joined with other math before being
+wrapped once, as `latexstring(texstring(vmf))` from LaTeXStrings, or Makie, does.
+"""
+texstring(vmf::VertexMergedForm) =
+    join(("[" * join(("$(e.species)_{$(e.rotation)}" for e in v), ",") * "]" for v in vmf.vertices), ",")
+
+"""
     VertexMergedForm(vertices, nsites::Integer)
 
 Build a form from vertices given as plain `(species, rotation)` tuples, as in
@@ -136,17 +148,24 @@ function isdescendable(a::VertexMergedForm, b::VertexMergedForm)
     length(a.vertices) < length(b.vertices) || return false
     N = sum(length, a.vertices; init=0)
     N == sum(length, b.vertices; init=0) || return false
-    n = a.nsites
+    return _withinvertices(_locate(a, N)..., b)
+end
 
-    # Where each initial species sits in `a`, so each vertex of `b` is checked in a single pass. Both
-    # forms cover exactly the species 1:N, so every entry gets filled.
+# Where each initial species sits in `a`, its vertex and its rotation, so each vertex of another form is
+# checked against `a` in a single pass. `a` covers exactly the species 1:N, so every entry gets filled.
+function _locate(a::VertexMergedForm, N::Integer)
     avertex = Vector{Int}(undef, N)
     arotation = Vector{Int}(undef, N)
     for (k, v) in enumerate(a.vertices), e in v
         avertex[e.species] = k
         arotation[e.species] = e.rotation
     end
+    return avertex, arotation, a.nsites
+end
 
+# Whether every vertex of `b` lies within a single vertex of the form `_locate` gave `avertex` and
+# `arotation` of, at the rotations `b` gives its species relative to the first.
+function _withinvertices(avertex::Vector{Int}, arotation::Vector{Int}, n::Int, b::VertexMergedForm)
     for v in b.vertices
         ref = first(v).species
         k = avertex[ref]
@@ -158,6 +177,84 @@ function isdescendable(a::VertexMergedForm, b::VertexMergedForm)
     return true
 end
 
+# The largest number of initial species `pairmask` covers: their pairs, 120, fit in 128 bits.
+const PAIRMASK_SPECIES = 16
+
+"""
+    pairmask(vmf::VertexMergedForm)
+
+Return a `UInt128` with a bit set for each pair of initial species sharing a vertex of `vmf`, which
+must have at most 16 initial species: the bit of species `s < t` is `(t - 1) * (t - 2) ÷ 2 + s - 1`,
+whatever their number.
+
+Merges only ever join vertices, so a form `a` with the same initial species as `b` has every vertex of
+`b` within a single vertex of its own exactly when `pairmask(b) & ~pairmask(a) == 0`.
+"""
+function pairmask(vmf::VertexMergedForm)
+    mask = UInt128(0)
+    for v in vmf.vertices, j in eachindex(v), i in firstindex(v):j-1
+        s, t = v[i].species, v[j].species
+        t <= PAIRMASK_SPECIES || throw(ArgumentError("pairmask covers at most $PAIRMASK_SPECIES species"))
+        mask |= UInt128(1) << ((t - 1) * (t - 2) ÷ 2 + s - 1)
+    end
+    return mask
+end
+
+"""
+    AncestorSet()
+
+A set of forms over the same initial species, all with the same number of sites, to ask of a form
+whether it descends from any of them: `push!` a form, then `hasancestor(set, a)` returns
+`any(b -> isdescendable(a, b), forms)`.
+
+It keeps each form's `pairmask`, so most forms are ruled out with a single AND, and a form asked about
+has its species located once rather than once per form, which is what makes `hasancestor` fast on long
+sets. Forms of more than 16 initial species are checked with `isdescendable` itself.
+"""
+struct AncestorSet
+    forms::Vector{VertexMergedForm}
+    masks::Vector{UInt128}
+end
+AncestorSet() = AncestorSet(VertexMergedForm[], UInt128[])
+
+Base.length(set::AncestorSet) = length(set.forms)
+Base.isempty(set::AncestorSet) = isempty(set.forms)
+
+function Base.push!(set::AncestorSet, b::VertexMergedForm)
+    N = sum(length, b.vertices; init=0)
+    if !isempty(set.forms)
+        first(set.forms).nsites == b.nsites && _nspecies(set) == N ||
+            throw(ArgumentError("the forms of an AncestorSet must share their initial species and sites"))
+    end
+    push!(set.forms, b)
+    N <= PAIRMASK_SPECIES && push!(set.masks, pairmask(b))
+    return set
+end
+
+_nspecies(set::AncestorSet) = sum(length, first(set.forms).vertices; init=0)
+
+"""
+    hasancestor(set::AncestorSet, a::VertexMergedForm)
+
+Return whether `a` descends from some form of `set`, that is `isdescendable(a, b)` for some `b` in it.
+"""
+function hasancestor(set::AncestorSet, a::VertexMergedForm)
+    isempty(set.forms) && return false
+    N = sum(length, a.vertices; init=0)
+    first(set.forms).nsites == a.nsites && N == _nspecies(set) || return false
+    N > PAIRMASK_SPECIES && return any(b -> isdescendable(a, b), set.forms)
+    mask = pairmask(a)
+    avertex, arotation, n = _locate(a, N)
+    nvertices = length(a.vertices)
+    forms, masks = set.forms, set.masks
+    @inbounds for k in eachindex(forms, masks)
+        masks[k] & ~mask == 0 || continue
+        b = forms[k]
+        nvertices < length(b.vertices) && _withinvertices(avertex, arotation, n, b) && return true
+    end
+    return false
+end
+
 """
     get_map_from_perm(vmf1::VertexMergedForm, vmf2::VertexMergedForm, perm1, perm2)
 
@@ -167,7 +264,7 @@ Return a vector of `VertexAtRotation` whose `x`th entry `(vertex=y, rotation=z)`
 
 The map takes the vertices of `vmf2`, the second argument, to those of `vmf1`, the first. So the map
 taking the vertices of a form `a` to those of a form `b` is `get_map_from_perm(b, a, perm_b, perm_a)`,
-which is the direction `create_merge_isomorphs` expects.
+the direction to carry a form into the numbering of an isomorphic one.
 
 `perm1` and `perm2` are the permutations `canonize!` returns for `graphrep` of the rule sets the two
 forms describe, which must be isomorphic. Vertex `k` of either canonical graph is vertex `perm[k]` of
@@ -193,82 +290,57 @@ function get_map_from_perm(vmf1::VertexMergedForm, vmf2::VertexMergedForm,
 end
 
 """
-    invert_map(vmap::AbstractVector{VertexAtRotation}, nsites::Integer)
+    TargetSymmetry
 
-Return the inverse of `vmap`, a map as `get_map_from_perm` returns it, so that inverting
-`get_map_from_perm(vmf1, vmf2, perm1, perm2)` gives `get_map_from_perm(vmf2, vmf1, perm2, perm1)`.
-
-Vertex `x` being vertex `y` at rotation `z` means vertex `y` is vertex `x` at rotation `-z`, modulo
-`nsites`.
+A symmetry of the targets of a fully addressable seed, as it acts on the seed's species: seed species
+`a` goes onto seed species `perm[a]`, with its site `s` landing on site `mod1(s - turn[a], n)`, or, if
+`flip`, on site `mod1(2 - s - turn[a], n)`, which reverses the site cycle, `n` being the number of
+sites per species.
 """
-function invert_map(vmap::AbstractVector{VertexAtRotation}, nsites::Integer)
-    inverse = Vector{VertexAtRotation}(undef, length(vmap))
-    for (x, e) in enumerate(vmap)
-        inverse[e.vertex] = VertexAtRotation((x, mod(-e.rotation, nsites)))
-    end
-    return inverse
+struct TargetSymmetry
+    perm::Vector{Int}
+    turn::Vector{Int}
+    flip::Bool
 end
 
 """
-    compose_maps(outer::AbstractVector{VertexAtRotation}, inner::AbstractVector{VertexAtRotation}, nsites::Integer)
+    apply_symmetry(g::TargetSymmetry, vmf::VertexMergedForm)
 
-Return the map applying `inner` and then `outer`, both maps as `get_map_from_perm` returns them, so
-that composing `get_map_from_perm(vmf1, vmf2, …)` with `get_map_from_perm(vmf2, vmf3, …)`, in that
-order, gives `get_map_from_perm(vmf1, vmf3, …)`.
+Return the form describing the design of `vmf` carried along the symmetry `g` of the targets. It merges
+seed species `g.perm[a]` and `g.perm[b]` exactly when `vmf` merges `a` and `b`, and its rules are those
+of `vmf` relabeled, or their mirror image if `g.flip`, with the structures the one implies for the
+targets going onto those the other implies.
 
-Rotations add: if vertex `w` is vertex `x` at rotation `u` and `x` is vertex `y` at rotation `z`, then
-`w` is `y` at rotation `z + u`, modulo `nsites`.
+Seed species `a` at rotation `r` in a vertex of `vmf` puts `g.perm[a]` at rotation `r - g.turn[a]` in
+the same vertex, or `-r - g.turn[a]` for a flip, before the vertices are normalized again. A shift
+common to a whole vertex drops out in normalizing, as does the offset of the reflection.
 """
-function compose_maps(outer::AbstractVector{VertexAtRotation}, inner::AbstractVector{VertexAtRotation},
-                      nsites::Integer)
-    return map(inner) do e
-        o = outer[e.vertex]
-        return VertexAtRotation((o.vertex, mod(o.rotation + e.rotation, nsites)))
-    end
-end
-
-"""
-    create_merge_isomorphs(vmf::VertexMergedForm, i, j, Δψ, vmfs, vmaps)
-
-Return `(isomorphs, isomaps)`, the merge `merge_vertices(vmf, i, j, Δψ)` carried over to each form of
-`vmfs`, which must be isomorphic to `vmf`.
-
-`vmaps[k]` takes the vertices of `vmf` to those of `vmfs[k]`, as `get_map_from_perm(vmfs[k], vmf, …)`
-returns it. Then `isomorphs[k]` is the merge of `vmfs[k]` isomorphic to `merge_vertices(vmf, i, j, Δψ)`,
-and `isomaps[k]` takes the vertices of the latter to those of `isomorphs[k]` in the same way, so the
-results can be merged again.
-
-If `vmaps[k]` takes `i` to `yᵢ` at rotation `zᵢ` and `j` to `yⱼ` at rotation `zⱼ`, joining site `s` of `i`
-to site `s + Δψ` of `j` joins site `s - zᵢ` of `yᵢ` to site `s + Δψ - zⱼ` of `yⱼ`, so `yⱼ` is merged into
-`yᵢ` at rotation `Δψ + zᵢ - zⱼ`, or the other way around if `yⱼ < yᵢ`.
-"""
-function create_merge_isomorphs(vmf::VertexMergedForm, i::Integer, j::Integer, Δψ::Integer,
-                                vmfs::AbstractVector{VertexMergedForm},
-                                vmaps::AbstractVector{<:AbstractVector{VertexAtRotation}})
-    i < j || throw(ArgumentError("expected i < j, got i = $i and j = $j"))
-    length(vmfs) == length(vmaps) || throw(ArgumentError("expected one map per form"))
+function apply_symmetry(g::TargetSymmetry, vmf::VertexMergedForm)
     n = vmf.nsites
-    m = length(vmf.vertices)
-
-    isomorphs = Vector{VertexMergedForm}(undef, length(vmfs))
-    isomaps = Vector{Vector{VertexAtRotation}}(undef, length(vmfs))
-    for (k, (iso, vmap)) in enumerate(zip(vmfs, vmaps))
-        (yᵢ, zᵢ), (yⱼ, zⱼ) = vmap[i], vmap[j]
-        # `merge_vertices` takes the lower vertex first, and the merged vertex keeps that one's frame.
-        if yᵢ < yⱼ
-            i′, j′, Δψ′, zmerged = yᵢ, yⱼ, mod(Δψ + zᵢ - zⱼ, n), zᵢ
-        else
-            i′, j′, Δψ′, zmerged = yⱼ, yᵢ, mod(zⱼ - zᵢ - Δψ, n), mod(zⱼ - Δψ, n)
-        end
-        isomorphs[k] = merge_vertices(iso, i′, j′, Δψ′)
-
-        # Both merges drop their second vertex, shifting the ones after it down by one.
-        isomaps[k] = map(1:m-1) do x
-            v = x < j ? x : x + 1
-            v == i && return VertexAtRotation((i′, zmerged))
-            y, z = vmap[v]
-            return VertexAtRotation((y < j′ ? y : y - 1, z))
-        end
+    length(g.perm) == sum(length, vmf.vertices; init=0) ||
+        throw(ArgumentError("the symmetry acts on $(length(g.perm)) species, the form has $(sum(length, vmf.vertices))"))
+    verts = [SpeciesAtRotation[] for _ in vmf.vertices]
+    for (a, (k, r)) in enumerate(placements(vmf))
+        push!(verts[k], SpeciesAtRotation((g.perm[a], mod((g.flip ? -r : r) - g.turn[a], n))))
     end
-    return isomorphs, isomaps
+    for v in verts
+        sort!(v; by=e -> e.species)
+        r0 = first(v).rotation
+        v .= [SpeciesAtRotation((e.species, mod(e.rotation - r0, n))) for e in v]
+    end
+    sort!(verts; by=v -> first(v).species)
+    return VertexMergedForm(verts, n)
 end
+
+"""
+    orbit(vmf::VertexMergedForm, symmetries)
+
+Return the forms the symmetries `symmetries` take `vmf` to, without repeats and in order, so `vmf` first
+when the identity is.
+"""
+orbit(vmf::VertexMergedForm, symmetries) = unique([apply_symmetry(g, vmf) for g in symmetries])
+
+# A total order on forms, lexicographic in their vertices, so that an orbit has a smallest form to
+# stand for it, as `minimum(orbit(vmf, symmetries))`.
+_vmfkey(vmf::VertexMergedForm) = (vmf.nsites, [[(e.species, e.rotation) for e in v] for v in vmf.vertices])
+Base.isless(a::VertexMergedForm, b::VertexMergedForm) = isless(_vmfkey(a), _vmfkey(b))

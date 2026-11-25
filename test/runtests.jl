@@ -1,7 +1,7 @@
 using Test
 using Crafts, Roly
 using ForwardDiff, LinearAlgebra, NonlinearSolve, StaticArrays, Random, Statistics, Graphs
-using Convex, Clarabel
+using Convex, Clarabel, HiGHS
 
 @testset "Crafts" verbose=true begin
     include("bondpotential.jl")

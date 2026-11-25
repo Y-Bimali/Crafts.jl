@@ -97,7 +97,48 @@
             end
 
             @test all(Crafts.isdescendable(a, b) == (ka ∈ descendants(kb)) for (kb, b) in forms, (ka, a) in forms)
+
+            # An AncestorSet answers as `isdescendable` against each of its forms would, for every
+            # form against sets of every size.
+            all_forms = collect(values(forms))
+            for nset in (1, 3, 10, length(all_forms))
+                set = Crafts.AncestorSet()
+                foreach(b -> push!(set, b), all_forms[1:nset])
+                @test length(set) == nset
+                @test all(Crafts.hasancestor(set, a) == any(b -> Crafts.isdescendable(a, b), all_forms[1:nset])
+                          for a in all_forms)
+            end
         end
+
+        # The pair mask: a bit for each pair sharing a vertex, placed by species alone.
+        @test Crafts.pairmask(VMF(3, UnitSquare)) == 0
+        @test Crafts.pairmask(VMF([[(1, 0), (2, 1)], [(3, 0)]], 4)) == UInt128(1)
+        @test Crafts.pairmask(VMF([[(1, 0), (3, 1)], [(2, 0)]], 4)) == UInt128(1) << 1
+        @test Crafts.pairmask(VMF([[(1, 0), (2, 1), (3, 2)]], 4)) == UInt128(0b111)
+        @test Crafts.pairmask(VMF([[(1, 0)], [(2, 0)], [(3, 0), (4, 1)]], 4)) == UInt128(1) << 5
+        @test count_ones(Crafts.pairmask(VMF([[(s, 0) for s in 1:16]], 4))) == 120
+        @test_throws ArgumentError Crafts.pairmask(VMF([[(s, 0) for s in 1:17]], 4))
+
+        # Past 16 species, and with species 16 itself, sets fall back to or still agree with
+        # `isdescendable`.
+        for N in (16, 17)
+            initial = VMF(N, UnitSquare)
+            b = Crafts.merge_vertices(initial, 1, N, 1)
+            set = push!(Crafts.AncestorSet(), b)
+            @test Crafts.hasancestor(set, Crafts.merge_vertices(b, 2, 3, 0))
+            @test !Crafts.hasancestor(set, Crafts.merge_vertices(initial, 1, N, 2))
+            @test !Crafts.hasancestor(set, b)
+            @test Crafts.hasancestor(set, Crafts.merge_vertices(Crafts.merge_vertices(initial, 2, 3, 0), 1, N - 1, 1))
+        end
+
+        # Forms of other species or sites have no ancestor in a set, and cannot join it.
+        set = push!(Crafts.AncestorSet(), VMF(3, UnitSquare))
+        @test !Crafts.hasancestor(Crafts.AncestorSet(), VMF([[(1, 0), (2, 1)]], 4))
+        @test !Crafts.hasancestor(set, VMF([[(1, 0), (2, 1)]], 4))
+        @test !Crafts.hasancestor(set, VMF([[(1, 0), (2, 1)], [(3, 0)]], 3))
+        @test Crafts.hasancestor(set, VMF([[(1, 0), (2, 1)], [(3, 0)]], 4))
+        @test_throws ArgumentError push!(set, VMF(4, UnitSquare))
+        @test_throws ArgumentError push!(set, VMF(3, UnitTriangle))
 
         a = VMF([[(1, 0), (2, 1)]], 4)
         b = VMF(2, UnitSquare)
@@ -159,76 +200,48 @@
         @test_throws ArgumentError Crafts.get_map_from_perm(systems[1][2], VMF(4, UnitTriangle), perms[1], perms[1])
     end
 
-    @testset "invert_map and compose_maps" begin
-        # Vertex 1 is vertex 2 at rotation 1, so vertex 2 is vertex 1 at rotation -1 ≡ 3, and so on.
-        φ = [(vertex=2, rotation=1), (vertex=3, rotation=0), (vertex=1, rotation=2)]
-        @test Crafts.invert_map(φ, 4) == [(vertex=3, rotation=2), (vertex=1, rotation=3), (vertex=2, rotation=0)]
-        @test Crafts.invert_map(Crafts.invert_map(φ, 4), 4) == φ
+    @testset "apply_symmetry" begin
+        # The 2x2 block: 2 left of 1, 3 above 2, 4 right of 3, so 1 bottom right, 2 bottom left, 3 top
+        # left and 4 top right. A quarter turn counterclockwise sends 1 onto 4, 2 onto 1, 3 onto 2 and 4
+        # onto 3, each site landing one site back; the half turn swaps the diagonals, two sites back;
+        # and the flip about the vertical axis swaps the columns, reversing the site cycle.
+        G = Crafts.TargetSymmetry
+        quarter = G([4, 1, 2, 3], fill(1, 4), false)
+        half = G([3, 4, 1, 2], fill(2, 4), false)
+        flip = G([2, 1, 4, 3], fill(0, 4), true)
+        id = G(collect(1:4), fill(0, 4), false)
 
-        # Applying ψ and then φ: vertex 1 goes to 3 at rotation 3, and then to 1 at rotation 3 + 2.
-        ψ = [(vertex=3, rotation=3), (vertex=1, rotation=0), (vertex=2, rotation=1)]
-        @test Crafts.compose_maps(φ, ψ, 4) == [(vertex=1, rotation=1), (vertex=2, rotation=1), (vertex=3, rotation=1)]
-        @test Crafts.compose_maps(φ, identity_map(3), 4) == φ
-        @test Crafts.compose_maps(identity_map(3), φ, 4) == φ
-
-        # A map composed with its inverse, in either order, is the identity.
-        @test all(pairs) do (a, b)
-            mp = getmap(a, b)
-            inv = Crafts.invert_map(mp, n)
-            m = length(mp)
-            Crafts.compose_maps(mp, inv, n) == identity_map(m) && Crafts.compose_maps(inv, mp, n) == identity_map(m)
+        # Every form of the two generations goes to a form among them whose rules are the same up to
+        # relabeling, or are the mirror image for the flip.
+        formsof = Dict(v => r for (r, v) in systems)
+        forms(r) = Crafts._canonicalforms(r)
+        ncarried = 0
+        for (r, v) in systems, g in (quarter, half, flip)
+            w = Crafts.apply_symmetry(g, v)
+            @test haskey(formsof, w)
+            haskey(formsof, w) || continue
+            @test first(forms(formsof[w])) == forms(r)[g.flip ? 2 : 1]
+            ncarried += 1
         end
+        @test ncarried == 3 * length(systems)
 
-        # Both agree with mapping the rule sets directly, which itself carries the bonds over.
-        @test all(Crafts.invert_map(getmap(a, b), n) == getmap(b, a) for (a, b) in pairs)
-        groups = [findall(==(g), graphs) for g in unique(graphs)]
-        triples = [(a, b, c) for grp in groups for a in grp, b in grp, c in grp if a != b != c != a]
-        @test !isempty(triples)
-        @test all(triples) do (a, b, c)
-            mp = Crafts.compose_maps(getmap(a, b), getmap(b, c), n)
-            mp == getmap(a, c) && maps_bonds(mp, bondsets[a], bondsets[c])
-        end
-    end
+        # Fusing the two bottom squares, 2 a quarter turn round: the half turn fuses the two top ones
+        # instead, 3 taking the place of 1 and 4 that of 2, so at the same relative turn, and applying
+        # it twice comes back.
+        v = VMF([[(1, 0), (2, 1)], [(3, 0)], [(4, 0)]], 4)
+        @test Crafts.apply_symmetry(half, v) == VMF([[(1, 0)], [(2, 0)], [(3, 0), (4, 1)]], 4)
+        @test Crafts.apply_symmetry(half, Crafts.apply_symmetry(half, v)) == v
+        @test Crafts.apply_symmetry(id, v) == v
 
-    @testset "create_merge_isomorphs" begin
-        # The rule set a form describes, found among the merges of a system's rules.
-        function rules_of(vmf, a)
-            r, v = systems[a]
-            for i in 1:nspecies(r), j in i+1:nspecies(r), Δψ in 0:n-1
-                Crafts.merge_vertices(v, i, j, Δψ).vertices == vmf.vertices && return Crafts.merge_species(r, i, j, Δψ)
-            end
-            error("form is not a merge of system $a")
-        end
+        # The orbit under the quarter turns, the identity first, and its smallest form.
+        turns = [id, quarter, half, G([2, 3, 4, 1], fill(3, 4), false)]
+        o = Crafts.orbit(v, turns)
+        @test first(o) == v
+        @test allunique(o) && length(o) == 4
+        @test all(Crafts.orbit(w, turns) ⊆ o for w in o)
+        @test minimum(o) == first(sort(o)) && all(minimum(o) <= w for w in o)
+        @test !(v < v) && (v < Crafts.apply_symmetry(half, v)) != (Crafts.apply_symmetry(half, v) < v)
 
-        # Every merge of every system, carried over to every other system isomorphic to it: the merges
-        # must match those of the rule sets, with maps carrying the bonds of one onto the other.
-        nchecked = 0
-        allcorrect = true
-        for b in eachindex(systems)
-            others = [a for (a, b′) in pairs if b′ == b]
-            isempty(others) && continue
-            (r, v) = systems[b]
-            for i in 1:nspecies(r), j in i+1:nspecies(r), Δψ in 0:n-1
-                merged = bondset(Crafts.merge_species(r, i, j, Δψ))
-                isomorphs, isomaps = Crafts.create_merge_isomorphs(v, i, j, Δψ, [systems[a][2] for a in others],
-                                                                    [getmap(a, b) for a in others])
-                for (a, iso, isomap) in zip(others, isomorphs, isomaps)
-                    allcorrect &= maps_bonds(isomap, bondset(rules_of(iso, a)), merged)
-                    nchecked += 1
-                end
-            end
-        end
-        @test nchecked > 0
-        @test allcorrect
-
-        # Against the form itself, under the identity, the merge is the same and the map stays the identity.
-        vmf = VMF([[(1, 0), (5, 3)], [(2, 0), (3, 2)], [(4, 0)]], 4)
-        isomorphs, isomaps = Crafts.create_merge_isomorphs(vmf, 1, 3, 1, [vmf], [identity_map(3)])
-        @test only(isomorphs).vertices == Crafts.merge_vertices(vmf, 1, 3, 1).vertices
-        @test only(isomaps) == identity_map(2)
-
-        @test Crafts.create_merge_isomorphs(vmf, 1, 3, 1, VMF[], Vector{Crafts.VertexAtRotation}[]) == (VMF[], [])
-        @test_throws ArgumentError Crafts.create_merge_isomorphs(vmf, 3, 1, 1, [vmf], [identity_map(3)])
-        @test_throws ArgumentError Crafts.create_merge_isomorphs(vmf, 1, 3, 1, [vmf], typeof(identity_map(3))[])
+        @test_throws ArgumentError Crafts.apply_symmetry(id, VMF(3, UnitSquare))
     end
 end

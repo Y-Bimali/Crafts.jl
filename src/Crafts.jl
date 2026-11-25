@@ -24,7 +24,7 @@ export StabilityBasis, DensityBasis, SymmetricBasis
 export stabilitymatrix, stabilitymatrix!, stabilityjacobian, stabilityjacobian!, correlationtime
 export orientedbindingrate, smoluchowskirate, diffusionconstants, diffusiontensor, frictiontensor
 export fully_addressable_design, find_shape, create_designs, create_multifarious_designs
-export lineardesign, maxyielddesign, minenergydesign, isdesignable
+export lineardesign, maxyielddesign, minenergydesign, isdesignable, designable_hull
 
 include("utils.jl")
 include("bondpotential.jl")

@@ -3,34 +3,126 @@
 ### structure enumeration. Greed is applied after that filter, ranking the survivors by the number of
 ### structures they allow, as `create_designs` does.
 ###
-### Needs Convex and Clarabel in the active environment, as the scripts environment has them, run with
-### `julia --project=scripts`. `plot_target_tree`, for the results, is in plotting/plottargettree.jl.
+### Needs Convex, Clarabel and HiGHS in the active environment, as the scripts environment has them, run
+### with `julia --project=scripts`. `plot_target_tree`, for the results, is in plotting/plottargettree.jl.
 
-using Crafts, Roly, Graphs, Convex, Clarabel
+using Crafts, Roly, Graphs, Convex, Clarabel, HiGHS
 using Base.Threads
 using Crafts: merge_species, _canonicalforms, canonical_id
-using Crafts: VertexMergedForm, merge_vertices, placements
+using Crafts: VertexMergedForm, VertexAtRotation, merge_vertices, placements
+
+# The optimizer of the designable hull LPs: HiGHS's dual simplex, which ends at a vertex, so that the slacks
+# come out 0 or 1 to rounding, rather than to an interior point method's tolerance, with presolve off, which
+# only costs time on LPs this small. About 3.5 times as fast as Clarabel through Convex on one thread, and 12
+# to 16 times on many, on the LPs of the polyomino searches. Without presolve, though, it rarely, once in
+# some 10^4 of those LPs, takes a numerically bad pivot and stops at a point that breaks a constraint, a slack
+# at 1 that `ξ` does not back. HiGHS checks the point against the LP as given, and reports this as
+# OTHER_ERROR, not OPTIMAL, so `hull_lp` solves such an LP again with `HULL_FALLBACK`, HiGHS's primal
+# simplex, with presolve. Not the dual simplex with presolve: on the LP of a 10-species record of pairs 5-6
+# (2, 53), with 67 structures, the dual simplex ends OTHER_ERROR with presolve or without, at tighter
+# tolerances too, where the primal simplex, HiGHS's interior point method and Clarabel all end OPTIMAL,
+# with the same hull.
+const HULL_OPTIMIZER = Convex.MOI.OptimizerWithAttributes(HiGHS.Optimizer, "presolve" => "off")
+const HULL_FALLBACK = Convex.MOI.OptimizerWithAttributes(HiGHS.Optimizer, "simplex_strategy" => 4)
 
 """
-    evaluate_bounded(rules::BindingRules; maxsize, maxpolys)
+    hull_lp(M, idxs)
 
-Return `(valid, score)` as `Crafts.evaluate_system` with `use_enum=true`, scoring `rules` by minus the
-number of structures it allows, but abandoning the enumeration as soon as a structure of `maxsize`
-particles turns up.
-
-Reaching `maxsize` rejects the rule set anyway, so nothing past that point could change the outcome.
-Prechecks for definite infinites with Roly.isbounded.
+Return `designable_hull(M, idxs; slacks=true)`, `(hull, slacks, status)`, solved with `HULL_OPTIMIZER`, or,
+if that does not end `OPTIMAL`, with `HULL_FALLBACK`.
 """
-function evaluate_bounded(rules::BindingRules; maxsize, maxpolys, isbounded_check=true)
-    isbounded_check && (!isbounded(rules) && return (false, 0.0))
+function hull_lp(M, idxs)
+    out = designable_hull(M, idxs; optimizer=HULL_OPTIMIZER, slacks=true)
+    last(out) == Convex.MOI.OPTIMAL && return out
+    return designable_hull(M, idxs; optimizer=HULL_FALLBACK, slacks=true)
+end
+
+"""
+    BoundedStatus
+
+Outcome of `enumerate_bounded`. `TooLarge` and `Unbounded` carry over to every rule set merged from
+one, since a merge keeps every bond, so whatever assembled before still does. `TooManyStructures` does
+not, since a merge can make distinct structures into one.
+"""
+@enum BoundedStatus Unevaluated Bounded TooManyStructures TooLarge Unbounded
+
+_inherited(status::BoundedStatus) = status == TooLarge || status == Unbounded
+
+"""
+    legacy_maxlength(rules::BindingRules)
+
+Return the snake length `Roly.isbounded` searched up to before Roly's snake graphs (v0.3.0 and earlier):
+its default `maxchainlength`, the number of states a chain of `rules` can end in, a species, a binding
+site and a distinct twist with which it is entered, plus 2. Every search tree so far was made under this
+limit. For 2d rules it is the number of non-inert binding sites plus 2.
+
+Passed as `maxlength` to the current `isbounded`, it bounds the snake search to the cost of the old one:
+both walk the same chains depth first to the same length, so their costs grow alike with it. Beyond
+that, the search is exponential in the length, and its default, 4 times the snake graph's number of
+nodes, can take minutes on rule sets with many partners per site.
+"""
+function legacy_maxlength(rules::BindingRules)
+    total = 0
+    for i in 1:nspecies(rules)
+        ps = species(rules, i)
+        for k in 1:nsites(ps)
+            site = bindingsite(ps, k)
+            phases = 0
+            for loc in Roly.compatible_speciessitelocs(rules, color(site))
+                phases = max(phases, Roly._ndistincttwists(Roly.bindingsite(rules, loc), site))
+            end
+            total += phases
+        end
+    end
+    return total + 2
+end
+
+"""
+    enumerate_bounded(rules::BindingRules; maxsize=Inf, maxpolys=Inf, isbounded_check=true, keep=true,
+                      maxlength=legacy_maxlength(rules))
+
+Return `(status, n, strs)`: `Unbounded` if `Roly.isbounded` proves the rules unbounded, `TooLarge` if
+a structure of `maxsize` particles turns up, `TooManyStructures` if the enumeration reaches `maxpolys`,
+and `Bounded` otherwise, with the number of structures `n`, 0 unless `Bounded`, and, with `keep`, the
+structures themselves, sorted by number of particles as `find_shape` and `find_structure` expect, or
+`nothing`.
+
+`isbounded` is a shortcut to unbounded witnesses: it searches snakes of up to `maxlength` particles, by
+default as far as the `isbounded` of Roly v0.3.0 did (see [`legacy_maxlength`](@ref)), and `nothing`
+lifts the limit to Roly's own default. When it cannot decide within that, it returns `missing`, and the
+capped enumeration decides instead. Without limits nothing would end the enumeration, so an undecided
+rule set is searched again without `maxlength`, and if that still cannot decide, it is an
+`ArgumentError`. `Unbounded` is never assigned to an undecided rule set, since it carries over to every
+merge.
+
+The enumeration stops as soon as a structure of `maxsize` particles turns up, since nothing past that
+point could change the outcome. Without limits, a rule set `isbounded` proves bounded is enumerated to
+the end, so `isbounded_check=false` without limits can enumerate forever.
+"""
+function enumerate_bounded(rules::BindingRules; maxsize=Inf, maxpolys=Inf, isbounded_check=true, keep=true,
+                           maxlength=legacy_maxlength(rules))
+    if isbounded_check
+        bounded = isbounded(rules; maxlength)
+        if ismissing(bounded) && isinf(maxsize) && isinf(maxpolys)
+            bounded = isnothing(maxlength) ? bounded : isbounded(rules)
+            ismissing(bounded) &&
+                throw(ArgumentError("isbounded could not decide on `rules`; pass `maxsize` or `maxpolys`"))
+        end
+        bounded === false && return Unbounded, 0, nothing
+    end
     toolarge = false
-    result = polyenum(rules; maxsize, maxpolys) do _, n
-        n >= maxsize || return ACCEPT
+    kept = Any[]
+    # Boundedness is this function's own question, so polyenum is not to check it again.
+    result = polyenum(rules; maxsize, maxpolys, checkbounded=false) do s, n
+        n >= maxsize || (keep && push!(kept, copy(s)); return ACCEPT)
         toolarge = true
         return BREAK
     end
-    valid = !toolarge && result.n < maxpolys
-    return valid ? (true, convert(Float64, -result.n)) : (false, 0.0)
+    toolarge && return TooLarge, 0, nothing
+    result.n >= maxpolys && return TooManyStructures, 0, nothing
+    keep || return Bounded, result.n, nothing
+    strs = sort!([s for s in kept]; by=nparticles, alg=MergeSort)
+    return Bounded, result.n, strs
 end
 
 # All subsets of `v` with `k` elements, in the order of their bit masks.
@@ -162,7 +254,8 @@ function target_isdesignable(rules::BindingRules, targets::AbstractVector{<:Poly
         target_idxs = [find_structure(target, structures(asys)) for target in targets]
         all(idxs -> length(idxs) == 1, target_idxs) ||
             error("each exact target should be exactly one structure of the rules, but they are found $(length.(target_idxs)) times")
-        return isdesignable(compositionmatrix(asys), unique(reduce(vcat, target_idxs)); optimizer=Clarabel.Optimizer, atol)
+        idxs = sort!(unique(reduce(vcat, target_idxs)))
+        return first(hull_lp(compositionmatrix(asys), idxs)) == idxs
     end
 
     target_idxs = [find_shape(target, structures(asys)) for target in targets]
@@ -268,9 +361,10 @@ function _search_designs_target(seed::BindingRules, targets::AbstractVector{<:Po
         valids = zeros(Bool, length(new_systems))
         # :greedy hands out one refinement at a time, so the slow ones do not pile up on one thread.
         @threads :greedy for i in eachindex(new_systems)
-            valids[i], scores[i] = evaluate_bounded(new_systems[i]; maxsize, maxpolys, isbounded_check)
+            status, nstr, _ = enumerate_bounded(new_systems[i]; maxsize, maxpolys, isbounded_check, keep=false)
+            valids[i], scores[i] = status == Bounded, -nstr
             # if verbose
-            #     println("evaluate_bounded for $(i), $(valids[i]), $(scores[i]).")
+            #     println("enumerate_bounded for $(i), $(valids[i]), $(scores[i]).")
             # end
             valids[i] && (valids[i] = _designable(new_systems[i], new_vmfs[i], targets, layouts; maxsize, single, exact))
             # if verbose
@@ -352,6 +446,7 @@ end
 
 """
     implied_structure(rules::BindingRules, vmf::VertexMergedForm, layout)
+    implied_structure(rules::BindingRules, place::AbstractVector{VertexAtRotation}, n::Integer, layout)
 
 Return the structure of `rules` that the target of `layout`, one of `fully_addressable_layouts`,
 becomes once the seed species are merged as `vmf` says, `rules` being the rule set those merges make.
@@ -359,15 +454,136 @@ becomes once the seed species are merged as `vmf` says, `rules` being the rule s
 Each particle is the merged species its seed species went into, turned so that its sites bond as the
 target's did, see `placements`. The particles are in the target's order. A merge keeps every bond,
 so `rules` assembles this structure.
+
+The second method takes the placement of every seed species, as `placements` gives it, and the number
+of sites `n` directly. The placement need not be that of a normalized form, so it can be that of a
+form carried into the numbering of a rule set isomorphic to its own.
 """
-function implied_structure(rules::BindingRules, vmf::VertexMergedForm, layout)
-    place, n = placements(vmf), vmf.nsites
+implied_structure(rules::BindingRules, vmf::VertexMergedForm, layout) =
+    implied_structure(rules, placements(vmf), vmf.nsites, layout)
+
+function implied_structure(rules::BindingRules, place::AbstractVector{VertexAtRotation}, n::Integer, layout)
     seed = place[layout.species]
     rows = [[a, mod1(sa - seed[a].rotation, n), b, mod1(sb - seed[b].rotation, n), t]
             for (a, sa, b, sb, t) in layout.bonds]
     d = Dict{String,Any}("species" => [s.vertex for s in seed], "bonds" => rows)
     return Roly.fromdict(Polyform, d; rules)
 end
+
+# Every way the target of `layout` lies in the structure `p`, of species with `n` sites each: for each,
+# the species of `p` and the rotation, as `placements` gives them, that each target particle became.
+# Grown breadth first along the target's bonds from its first particle, tried in every particle of `p`
+# at every rotation. A target particle bonding at site `s` where its particle of `p` bonds at `s′`
+# is at rotation `s - s′`.
+function _layoutmatches(p::Polyform, layout, n::Integer)
+    d = Roly.todict(p; rules=false)
+    spcs = Int.(d["species"])
+    m = length(layout.species)
+    matches = Vector{Vector{NTuple{2,Int}}}()
+    length(spcs) == m || return matches
+
+    partner = Dict{NTuple{2,Int},NTuple{2,Int}}()
+    for (a, sa, b, sb) in d["bonds"]
+        partner[(a, sa)] = (b, sb)
+        partner[(b, sb)] = (a, sa)
+    end
+    neighbors = [NTuple{3,Int}[] for _ in 1:m]
+    for (a, sa, b, sb) in layout.bonds
+        push!(neighbors[a], (sa, b, sb))
+        push!(neighbors[b], (sb, a, sa))
+    end
+
+    for q in 1:m, r in 0:(n - 1)
+        # `image[a]` is the particle of `p` target particle `a` lies in and its rotation, (0, 0) if not yet known.
+        image = fill((0, 0), m)
+        image[1] = (q, r)
+        used = falses(m)
+        used[q] = true
+        queue = [1]
+        head = 1
+        ok = true
+        while ok && head <= length(queue)
+            a = queue[head]
+            head += 1
+            qa, ra = image[a]
+            for (sa, b, sb) in neighbors[a]
+                hit = get(partner, (qa, mod1(sa - ra, n)), nothing)
+                isnothing(hit) && (ok = false; break)
+                qb, sb′ = hit
+                rb = mod(sb - sb′, n)
+                if image[b] == (0, 0)
+                    used[qb] && (ok = false; break)
+                    image[b] = (qb, rb)
+                    used[qb] = true
+                    push!(queue, b)
+                elseif image[b] != (qb, rb)
+                    ok = false
+                    break
+                end
+            end
+        end
+        ok && all(used) && push!(matches, [(spcs[q′], r′) for (q′, r′) in image])
+    end
+    return unique!(matches)
+end
+
+"""
+    extract_vmfs(rules::BindingRules, strs::AbstractVector{<:Polyform}, layouts)
+    extract_vmfs(rules::BindingRules, p::Polyform, layout)
+
+Return every `VertexMergedForm` `vmf` with `implied_structure(rules, vmf, layouts[t])` the structure
+`strs[t]` for every target `t`, so the inverse of `implied_structure`, `layouts` being the
+`fully_addressable_layouts` of all the targets and `strs` one structure of `rules` for each.
+
+Each structure is matched to its target particle by particle: if target particle `a`, which is seed
+species `layouts[t].species[a]`, lies in a particle of `strs[t]` of species `k`, bonding at site `s′`
+where the target bonds at site `s`, that seed species was merged into species `k` at rotation `s - s′`.
+A target with symmetries can lie in its structure in several ways, so every way is tried, and more than
+one form can come back.
+
+Only the forms that describe `rules` with its own numbering are kept, as the merges of the search leave
+them: species `k` of `rules` is vertex `k`, so the vertices come in the order of their smallest seed
+species, and each species keeps the frame of that seed species, at rotation zero. So seed species 1 is
+always species 1 of `rules`, upright. Each form kept is checked by rebuilding every structure with
+`implied_structure`. The structures must between them use every species of `rules`, since nothing
+fixes a form's vertex otherwise.
+"""
+function extract_vmfs(rules::BindingRules, strs::AbstractVector{<:Polyform}, layouts)
+    length(strs) == length(layouts) ||
+        throw(ArgumentError("expected one structure per layout, got $(length(strs)) and $(length(layouts))"))
+    n = nsites(species(rules, 1))
+    all(s -> nsites(s) == n, species(rules)) ||
+        throw(ArgumentError("every species must have the same number of sites"))
+    used = Set(i for p in strs for i in Roly.todict(p; rules=false)["species"])
+    used == Set(1:nspecies(rules)) ||
+        throw(ArgumentError("the structures use species $(sort!(collect(used))) of the $(nspecies(rules)) of the rules"))
+    N = sum(l -> length(l.species), layouts)
+    sort!(reduce(vcat, collect.(l.species for l in layouts))) == 1:N ||
+        throw(ArgumentError("the layouts must be the fully_addressable_layouts of all the targets"))
+
+    found = VertexMergedForm[]
+    for choice in Iterators.product((_layoutmatches(p, l, n) for (p, l) in zip(strs, layouts))...)
+        place = Vector{NTuple{2,Int}}(undef, N)
+        for (l, match) in zip(layouts, choice)
+            place[l.species] .= match
+        end
+        # Seed species in increasing order, so each vertex comes out sorted, its smallest first.
+        vertices = [NTuple{2,Int}[] for _ in 1:nspecies(rules)]
+        for (s, (k, r)) in enumerate(place)
+            push!(vertices[k], (s, r))
+        end
+        all(v -> last(first(v)) == 0, vertices) || continue
+        issorted(vertices; by=v -> first(first(v))) || continue
+
+        vmf = VertexMergedForm(vertices, n)
+        all(structureid(implied_structure(rules, vmf, l)) == structureid(p) for (p, l) in zip(strs, layouts)) ||
+            continue
+        vmf in found || push!(found, vmf)
+    end
+    return found
+end
+
+extract_vmfs(rules::BindingRules, p::Polyform, layout) = extract_vmfs(rules, [p], [layout])
 
 """
     create_designs_target(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys, greed=nothing, enable_rotations=true, verbose=false, single=false, isbounded_check=true, exact=false)
@@ -404,18 +620,28 @@ create_designs_target(target::Polyform, particlespecies::ParticleSpecies; kwargs
 # ------ The following functions are for analysis/investigative help.
 
 """
-    lowest_on_level(rules, n, greed)
+    lowest_on_level(rules, n, greed; counts=nothing)
 
-Return the `greed` rule sets in `rules` with `n` species that allow the fewest structures,
-`polyenum(rules).n`, or all of them if there are fewer, from fewest structures up.
+Return the `greed` rule sets in `rules` with `n` species that allow the fewest structures, or all of
+them if there are fewer, from fewest structures up.
+
+The numbers of structures are `counts`, one per rule set of `rules`, when given, as the `nstructures`
+the search of designabletargettree_vmf.jl returns, and are otherwise enumerated, `polyenum(rules).n`.
 
 Ties keep the order of `rules`.
 """
-function lowest_on_level(rules::AbstractVector{<:BindingRules}, n::Integer, greed::Integer)
-    level = filter(r -> nspecies(r) == n, rules)
-    ps = zeros(Int, length(level))
-    @threads for i in eachindex(level)
-        ps[i] = polyenum(level[i]).n
+function lowest_on_level(rules::AbstractVector{<:BindingRules}, n::Integer, greed::Integer; counts=nothing)
+    isnothing(counts) || length(counts) == length(rules) ||
+        throw(ArgumentError("expected one count per rule set, got $(length(counts)) for $(length(rules))"))
+    onlevel = findall(r -> nspecies(r) == n, rules)
+    level = rules[onlevel]
+    if isnothing(counts)
+        ps = zeros(Int, length(level))
+        @threads for i in eachindex(level)
+            ps[i] = polyenum(level[i]).n
+        end
+    else
+        ps = counts[onlevel]
     end
     ranking = sortperm(ps)
     return level[ranking[1:min(greed, length(ranking))]]
