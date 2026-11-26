@@ -2,9 +2,7 @@
 ### `VertexMergedForm` of the merges that made it from the fully addressable seed, and judging it by
 ### where the structures that form implies for the targets lie on its designability Hasse diagram.
 ###
-### Variant of the search in ../lib/designabletargettree.jl, whose helpers it shares, so include only
-### this file. Needs Convex, Clarabel and HiGHS, as the scripts environment has them: run with
-### `julia --project=scripts` from Crafts.jl.
+### Loaded, with the files it builds on, by ../search.jl.
 ###
 ### Vocabulary:
 ### - The exact targets of a form are the structures it implies for the targets, see `implied_structure`.
@@ -25,12 +23,6 @@
 ### mirror image of another's on the same level shares that group's bounded check, which is all a
 ### mirror image is used for.
 
-include("../lib/designabletargettree.jl")
-
-using Crafts: VertexMergedForm, VertexAtRotation, merge_vertices, isdescendable, get_map_from_perm, AncestorSet,
-              hasancestor
-using Crafts: TargetSymmetry, apply_symmetry, orbit
-
 # ------ Variant designability
 
 _compositionmatrix(strs) = permutedims(reduce(hcat, [Roly.composition(s) for s in strs]))
@@ -42,9 +34,6 @@ Label of a form's exact targets by their designable hull: `Exact` if the hull is
 `WithVariants` if it holds variants of them besides and nothing else, `Undesignable` if it holds a
 structure of another shape, in which case no designable set holds the targets and only structures of
 their shapes. See `variant_designability`.
-
-`Undesignable` here is not the `Undesignable` of the exact search in designabletargettree.jl, which
-also counts `WithVariants` as undesignable and so prunes rule sets whose merges can be `Exact`.
 """
 @enum VariantVerdict Undesignable WithVariants Exact
 
@@ -125,84 +114,6 @@ function variant_designability(rules::BindingRules, vmf::VertexMergedForm, targe
     return first(_variant_verdict(_compositionmatrix(strs), tidx, _variantmask(targets, strs)))
 end
 
-function _findone(p, strs)
-    idxs = find_structure(p, strs)
-    length(idxs) == 1 || error("an exact target should be one structure of the rules, found $(length(idxs))")
-    return only(idxs)
-end
-
-# ------ Symmetries of the targets
-
-# `layout` with every site reflected as `reflect_polyform` reflects one, the layout of the mirror image.
-function _mirrored_layout(layout, n::Integer)
-    bonds = map(layout.bonds) do row
-        row = copy(row)
-        row[2], row[4] = mod1(2 - row[2], n), mod1(2 - row[4], n)
-        return row
-    end
-    return (species=layout.species, bonds=bonds)
-end
-
-"""
-    target_symmetries(seed::BindingRules, layouts)
-
-Return every `TargetSymmetry` of the targets of `layouts`, the identity first, `seed` being their
-`fully_addressable_designs` and `layouts` their `fully_addressable_layouts`.
-
-A symmetry sends each target onto a target of the same shape, the same one or an identical one, all
-of them turned independently or, for a flip, all mirrored together, since mirroring the rules mirrors
-every structure at once. Each way one target lies in another, as `_layoutmatches` finds them in the
-targets built from the seed, gives that target's part, and a symmetry is a choice of one for each
-target sending no two onto the same one.
-"""
-function target_symmetries(seed::BindingRules, layouts)
-    n = nsites(species(seed, 1))
-    N = nspecies(seed)
-    seedform = VertexMergedForm(N, species(seed, 1))
-    seedtargets = [implied_structure(seed, seedform, l) for l in layouts]
-
-    symmetries = TargetSymmetry[]
-    for flip in (false, true)
-        choices = map(layouts) do l
-            lay = flip ? _mirrored_layout(l, n) : l
-            [(t′, m) for (t′, p) in enumerate(seedtargets) for m in _layoutmatches(p, lay, n)]
-        end
-        for combo in Iterators.product(choices...)
-            allunique(first.(combo)) || continue
-            perm, turn = zeros(Int, N), zeros(Int, N)
-            for (l, (_, m)) in zip(layouts, combo), (a, (s, r)) in enumerate(m)
-                perm[l.species[a]], turn[l.species[a]] = s, r
-            end
-            push!(symmetries, TargetSymmetry(perm, turn, flip))
-        end
-    end
-
-    id = findfirst(g -> !g.flip && g.perm == 1:N && all(iszero, g.turn), symmetries)
-    isnothing(id) && error("the targets did not match themselves")
-    return [symmetries[id]; symmetries[setdiff(eachindex(symmetries), id)]]
-end
-
-"""
-    rules_from_vmf(seed::BindingRules, vmf::VertexMergedForm)
-
-Return the rule set the merges of `vmf` make from `seed`, numbered as `vmf` says, for the other forms of
-an orbit, which describe their system's rules only up to relabeling.
-"""
-function rules_from_vmf(seed::BindingRules, vmf::VertexMergedForm)
-    form, rules = VertexMergedForm(nspecies(seed), species(seed, 1)), seed
-    form.nsites == vmf.nsites || throw(ArgumentError("the form and the seed have different numbers of sites"))
-    while form != vmf
-        step = findfirst(_merges(length(form.vertices), vmf.nsites; enable_rotations=true)) do (i, j, Δψ)
-            next = merge_vertices(form, i, j, Δψ)
-            return next == vmf || isdescendable(vmf, next)
-        end
-        isnothing(step) && throw(ArgumentError("the form cannot be reached from the seed"))
-        i, j, Δψ = _merges(length(form.vertices), vmf.nsites; enable_rotations=true)[step]
-        form, rules = merge_vertices(form, i, j, Δψ), merge_species(rules, i, j, Δψ)
-    end
-    return rules
-end
-
 # ------ Records
 
 """
@@ -216,8 +127,8 @@ that the bounded check and the enumeration are done once for all of them.
 - `mirror`: the group on the level whose graph is the mirror of this one, 0 if none, sharing the result
   of the bounded check.
 - `status`, `nstructures`: from `enumerate_bounded`, the count 0 unless `Bounded`.
-- `maxsize`: the number of particles of the largest structure its rules allow, 0 unless `Bounded`, or if
-  taken from a prior search that did not keep it.
+- `maxsize`: the number of particles of the largest structure its rules allow, 0 unless `Bounded` or not
+  known.
 - `records`: positions of its records in the level's.
 """
 mutable struct IsomorphGroup{R<:BindingRules}
@@ -246,8 +157,7 @@ One orbit of forms under the symmetries of the targets, the true isomorphs of on
 - `node`: its vertex in the output network, 0 if not output.
 - `nvariants`: the number of structures in the designable hull of its targets besides them, from the
   LP, -1 if there was none, its group not `Bounded` or its verdict a free fail.
-- `lp`: how its LP ended, see `_lp_outcome`, -1 if there was none, -2 if there was one whose ending a
-  prior search did not keep.
+- `lp`: how its LP ended, see `_lp_outcome`.
 """
 mutable struct TargetRecord{R<:BindingRules}
     vmf::VertexMergedForm
@@ -264,8 +174,8 @@ mutable struct TargetRecord{R<:BindingRules}
 end
 
 # How a record's LP ended, as `TargetRecord` keeps it: 0 `OPTIMAL` with clean slacks, 1 an anomaly, see
-# `_lp_anomaly`; -1 for no LP, and -2 for an LP whose ending is not known, as for the systems of outputs
-# made before LP outcomes were kept.
+# `_lp_anomaly`; -1 for no LP, and -2 for an LP whose ending is not known, as in some searches saved
+# before the cluster rerun.
 _lp_outcome(off) = off == :optimal ? Int8(0) : Int8(1)
 
 """
@@ -364,7 +274,7 @@ end
 # its evaluation would have counted it: its groups share their status, which then needs no evaluation
 # unless `Bounded` and some record still lacks its verdict.
 function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, layouts, n, maxsize, maxpolys,
-                         isbounded_check, report)
+                         report)
     gs = j == 0 ? (i,) : (i, j)
     known = findfirst(g -> level.groups[g].status != Unevaluated, gs)
     if !isnothing(known)
@@ -377,7 +287,7 @@ function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, la
                    count(r -> r.lp == 1, rs), false
         end
     end
-    tenum = @elapsed status, _, strs = enumerate_bounded(level.groups[i].rules; maxsize, maxpolys, isbounded_check)
+    tenum = @elapsed status, _, strs = enumerate_bounded(level.groups[i].rules; maxsize, maxpolys)
     level.groups[i].status = status
     j == 0 || (level.groups[j].status = status)
     nenum, nlp, nfree, thull, nbad = 1, 0, 0, 0.0, 0
@@ -479,20 +389,31 @@ Return the positions of the records greed keeps, in the order they make up the n
 `children[p]` being the records parent `p` generated, in order. Records are ranked by the number of
 structures their rules allow, fewest first, ties in order of creation.
 
-- `:level` keeps the `greed` best valid records of the whole level.
-- `:parent` keeps the `greed` best valid children of each parent, a record kept by several only once.
+- `:level` keeps the `greed` best valid records of the whole level, and every other one tied with the last.
+- `:parent` keeps the `greed` best valid children of each parent, and every other one tied with the last, a
+  record kept by several only once.
 - `:legacy` goes through the parents in turn, each keeping its `greed` best valid children not already
-  kept, and keeps that order. Unlike `_search_designs_target`, it does not also skip a child whose
-  mirror image is kept, since the mirror image of a design is a different design here.
+  kept, ties broken by creation, and keeps that order, as the search before the vertex-merged forms did
+  (tag `pre-cleanup`), but for not skipping a child whose mirror image is kept, since that is a different
+  design here.
+
+Keeping ties makes the records kept under `:level` and `:parent` independent of the order the records were
+made in, so of how the seed's species are numbered. See DECISIONS.md.
 """
 function _select_children(level::SearchLevel, children, greed, greedmode::Symbol)
     rank(ks) = sort(ks; by=k -> (_nstructures(level, k), k))
-    best(ks) = (ranked = rank(filter(k -> _isvalid(level, k), ks)); isnothing(greed) ? ranked : first(ranked, greed))
+    valid(ks) = rank(filter(k -> _isvalid(level, k), ks))
+    function best(ks)
+        ranked = valid(ks)
+        (isnothing(greed) || length(ranked) <= greed) && return ranked
+        cut = _nstructures(level, ranked[greed])
+        return filter(k -> _nstructures(level, k) <= cut, ranked)
+    end
 
     greedmode == :level && return best(collect(eachindex(level.records)))
     greedmode == :parent && return rank(unique(reduce(vcat, [best(ks) for ks in children]; init=Int[])))
     kept, seen = Int[], Set{Int}()
-    for ks in children, k in best(filter(k -> k ∉ seen, ks))
+    for ks in children, k in first(valid(filter(k -> k ∉ seen, ks)), something(greed, typemax(Int)))
         push!(kept, k)
         push!(seen, k)
     end
@@ -520,26 +441,18 @@ function _output!(out, level::SearchLevel, selected, parentnodes, symmetries)
     return out
 end
 
-# What a prior search found for each orbit, by its representative under `torep`: an outcome as
-# `_take_prior!` takes it, for each of its systems and failed records whose outcome holds under the caps
-# `maxsize` and `maxpolys` given those it was searched with, `priorcaps`. The enumeration runs depth first
-# and only stops at the caps, so raising one replays it up to where the old caps stopped it: a `Bounded`
-# group, whose enumeration finished under both, or an `Unbounded` one, which `isbounded` found, holds under
-# any larger caps, a `TooLarge` one as long as `maxsize` is the same, and a `TooManyStructures` one as long
-# as `maxpolys` is. Outputs made before failed records were kept give the systems alone, before LP
-# outcomes were kept, LPs whose ending is not known, -2, which do not count as anomalies, and before the
-# largest structures were kept, sizes not known, 0.
+# What a prior search found for each orbit, by its representative under `torep`, as `_take_prior!` takes
+# it: every outcome that holds under the caps `maxsize` and `maxpolys` given the prior's, `priorcaps`. The
+# enumeration stops only at the caps, so a `Bounded` or `Unbounded` outcome holds under any larger caps, a
+# `TooLarge` one under the same `maxsize`, and a `TooManyStructures` one under the same `maxpolys`.
 function _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps)
     outcomes = Dict{VertexMergedForm,NamedTuple}()
-    lps = hasproperty(prior, :lpoutcomes) ? prior.lpoutcomes : fill(Int8(-2), length(prior.vmfs))
-    sizes = hasproperty(prior, :maxsizes) ? prior.maxsizes : zeros(Int, length(prior.vmfs))
     for c in eachindex(prior.vmfs)
         outcomes[torep(first(prior.vmfs[c]))] = (status=Bounded, verdict=prior.verdicts[c],
-            nstructures=prior.nstructures[c], maxsize=sizes[c], nvariants=prior.nvariants[c], lp=lps[c])
+            nstructures=prior.nstructures[c], maxsize=prior.maxsizes[c], nvariants=prior.nvariants[c],
+            lp=prior.lpoutcomes[c])
     end
-    hasproperty(prior, :failed) || return outcomes
     f = prior.failed
-    fsizes = hasproperty(f, :maxsizes) ? f.maxsizes : zeros(Int, length(f.vmfs))
     for c in eachindex(f.vmfs)
         reason = f.reasons[c]
         reason == FailTooLarge && maxsize != priorcaps.maxsize && continue
@@ -547,7 +460,7 @@ function _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps)
         status = reason == FailUnbounded ? Unbounded : reason == FailTooLarge ? TooLarge :
                  reason == FailTooManyStructures ? TooManyStructures : Bounded
         outcomes[torep(f.vmfs[c])] = (; status, verdict=status == Bounded ? Undesignable : nothing,
-            nstructures=f.nstructures[c], maxsize=fsizes[c], nvariants=-1, lp=f.lpoutcomes[c])
+            nstructures=f.nstructures[c], maxsize=f.maxsizes[c], nvariants=-1, lp=f.lpoutcomes[c])
     end
     return outcomes
 end
@@ -555,79 +468,60 @@ end
 # ------ Search
 
 """
-    _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform}; maxsize, maxpolys, greed, greedmode, enable_rotations, verbose, isbounded_check, prune=true, stats=nothing, levels=nothing, report=nothing, prior=nothing, priorcaps=nothing)
+    _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform}; maxsize, maxpolys,
+                               greed, greedmode, enable_rotations, verbose, stats=nothing, levels=nothing,
+                               report=nothing, prior=nothing)
 
-Search the merges of `seed`, the fully addressable design of `targets`, a level at a time, for rule
-sets whose exact targets are `Exact` or `WithVariants`, see `VariantVerdict`.
+Search the merges of `seed`, the fully addressable design of `targets`, a level at a time, for rule sets
+whose exact targets are `Exact` or `WithVariants`, see `VariantVerdict`.
 
-Returns a named tuple, whose first three fields can be destructured as `systems, network, vmfs = …`:
+Returns a named tuple, whose first three fields destructure as `systems, network, vmfs = …`:
 - `systems`: every valid rule set found, the seed first, whether or not greed expanded it.
-- `network`: a `SimpleDiGraph` with an edge from every expanded system to each system it generated,
-  a DAG, which `network_to_tree` makes a tree.
+- `network`: a `SimpleDiGraph` with an edge from every expanded system to each system it generated.
 - `vmfs`: for each system, the orbit of forms describing it, the first numbering `systems` itself, the
   others only up to relabeling, see `rules_from_vmf`.
 - `verdicts`, `nstructures`, `maxsizes`, `expanded`, `nvariants`, `lpoutcomes`: for each system, its
-  `VariantVerdict`, the number of structures its rules allow and the number of particles of the largest,
-  0 if taken from a prior search that did not keep it, whether greed kept it, so that it was expanded,
-  the number of variants of the targets in their designable hull, 0 for `Exact`, and how its LP ended,
-  see `_lp_outcome`. Which variants those are is not kept, being positions in an enumeration of
-  the group's rules, not of the system's.
-- `failed`: every record that is not valid, the seed's level included, level by level, as a named tuple
-  of vectors: `vmfs`, its form, the first of its orbit met, `reasons`, its `FailReason`, `nstructures`
-  and `maxsizes`, as for the systems, 0 unless its group is `Bounded`, and `lpoutcomes`.
-- `params`: the keywords the search ran with, `maxsize`, `maxpolys`, `greed`, `greedmode`,
-  `enable_rotations`, `isbounded_check` and `prune`, and `prior`, the `params` of the search it extended,
-  or `nothing`, see `prior` below.
+  `VariantVerdict`, the number of structures its rules allow, the number of particles of the largest,
+  whether greed expanded it, the number of variants in the designable hull of its exact targets, and
+  how its LP ended, see `_lp_outcome`.
+- `failed`: every record that is not valid, level by level, as a named tuple of vectors: `vmfs`, the
+  first form of its orbit met, `reasons`, its `FailReason`, `nstructures` and `maxsizes`, 0 unless its
+  group is `Bounded`, and `lpoutcomes`.
+- `params`: the keywords the search ran with, and `prior`, the `params` of the search it extended, or
+  `nothing`.
 
 Each level runs in phases:
 - serially, every merge of every parent is made as a form and looked up by the representative of its
-  orbit. A form met before on the level only gains the parent. A new one is dropped, with `prune`, if
-  any of its images descends from a form rejected as `Unbounded`, `TooLarge` or `Undesignable` on an
-  earlier level, and is otherwise built as rules, canonized and filed, see `IsomorphGroup` and
-  `TargetRecord`.
+  orbit. A form met before on the level only gains the parent. A new one is dropped if any of its images
+  descends from a form rejected on an earlier level for a reason merges inherit, see `FailReason`, and is
+  otherwise built as rules, canonized and filed, see `IsomorphGroup` and `TargetRecord`.
 - threaded over groups, a mirror pair being one unit: the bounded check, then for a bounded group the
-  verdict of each of its records from one enumeration, see `designable_hull`.
-Then greed picks the parents of the next level, see `_select_children` for `greedmode`, which is
-`:level`, `:parent` or `:legacy`. The seed is evaluated as a level of its own, and always expanded.
+  verdict of each of its records from one enumeration.
+Then greed picks the parents of the next level, see `_select_children` for `greedmode`. The seed is
+evaluated as a level of its own, and always expanded.
 
-Every species must have the same number of sites. A `Dict{Symbol,Real}` passed as `stats` is added to
-with each level's counts and times, the seed's level aside, and a vector passed as `levels` gets each
-level's own, a `Dict{Symbol,Real}` a level, in order, its number of species as `:species`. The counts:
-- `merges`, every merge made, each `pruned`, dropped as descending from a rejected form, `known`, a form
-  met before on the level, or a new record, so that `merges = pruned + known + records`,
-- `records` and `groups`, see `TargetRecord` and `IsomorphGroup`, and `enumerations`, `lps`,
-  `freefails` and `mirrorpairs`, see `_evaluate_level!`,
-- the records by the status of their group, `unbounded`, `toolarge` and `toomanystructures`, and the
-  others, those of bounded groups, by verdict, `exact`, `withvariants` and `undesignable`,
-- `output`, the valid records, `exact + withvariants`, and `kept`, those of them greed kept.
-- `lpanomalies`, the verdicts whose designable hull LP left a slack off 0 and 1, which cannot happen in
-  exact arithmetic, see `designable_hull`, or did not end `OPTIMAL`, so each points to a bug or a failed
-  solve. Each is reported as it happens, to `report`, a function taking the report `print_lp_anomaly`
-  describes, from the threads, or, if `nothing`, printed to `stderr`.
+Every species must have the same number of sites. A `Dict{Symbol,Real}` passed as `stats` is added to with
+each level's counts and times, the seed's level aside, and a vector passed as `levels` gets each level's
+own, with its number of species as `:species`. The counts:
+- `merges = pruned + known + records`: the merges made, those dropped as descending from a rejected form,
+  those met before on the level, and the new records,
+- `groups`, and `enumerations`, `lps`, `freefails` and `mirrorpairs`, see `_evaluate_level!`,
+- the records by their group's status, `unbounded`, `toolarge` and `toomanystructures`, and those of
+  bounded groups by verdict, `exact`, `withvariants` and `undesignable`,
+- `output`, the valid records, and `kept`, those greed kept,
+- `lpanomalies`, the LPs that left a slack off 0 and 1 or did not end `OPTIMAL`, each reported as it
+  happens to `report`, a function taking the report `print_lp_anomaly` describes, or printed to `stderr`.
 The times, in seconds: `time_merging` and `time_evaluating`, wall times, and, within the latter,
-`time_enumerating` and `time_hull`, summed over the threads, see `_evaluate_level!`.
+`time_enumerating` and `time_hull`, summed over the threads.
 
-`prior`, the output of an earlier search for the same targets, as this returns it or `expand_output`
-rebuilds it, makes the search reuse what that one found: it runs as without `prior`, every merge made
-and every record filed in the same order, but a record whose orbit `prior` evaluated takes its outcome
-from there, see `_prior_outcomes`, and a unit of groups whose outcomes all came from there is counted as
-its evaluation would have counted it but not evaluated. So the output, `stats` and `levels` are those of
-the search without `prior`, but for the times, the `params`, which name `prior`'s, and three more counts:
-`cached`, the records taken from `prior`, and `enumerations_run` and `lps_run`, those of `enumerations` and
-`lps` actually run. Only what `prior` did not evaluate is: under `:parent` greed, the systems a larger
-`greed` expands besides those `prior` did, and under a larger `maxpolys` the records `prior` found to allow
-too many structures, or under a larger `maxsize` those it found `TooLarge`, and what they open up.
-
-`prior` must have been searched with the same `isbounded_check`, and caps no larger than these. They are
-read from its `params`, or, for an output without them, given as `priorcaps`, a named tuple of `maxsize`,
-`maxpolys` and `isbounded_check`, by default this search's own. Its greed, greed mode and `prune` do not
-matter. An output made before failed records were kept, without `failed`, gives its valid systems alone,
-so that its failed records are evaluated again, costing about as much as they did.
+`prior`, the output of an earlier search for the same targets with caps no larger, makes the search reuse
+what that one evaluated, see `_prior_outcomes`. The output, `stats` and `levels` are those of the search
+without `prior`, but for the times, `params`, and three more counts: `cached`, the records taken from
+`prior`, and `enumerations_run` and `lps_run`, those actually run.
 """
 function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform};
                                     maxsize, maxpolys, greed, greedmode::Symbol, enable_rotations,
-                                    verbose, isbounded_check, prune=true, stats=nothing, levels=nothing,
-                                    report=nothing, prior=nothing, priorcaps=nothing)
+                                    verbose, stats=nothing, levels=nothing, report=nothing, prior=nothing)
     greedmode in (:level, :parent, :legacy) ||
         throw(ArgumentError("greedmode must be :level, :parent or :legacy, got :$greedmode"))
     n = nsites(species(seed, 1))
@@ -637,24 +531,22 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         throw(ArgumentError("the seed must be the fully addressable design of the targets"))
     layouts = fully_addressable_layouts(targets)
     symmetries = target_symmetries(seed, layouts)
-    evalkw = (; targets, layouts, n, maxsize, maxpolys, isbounded_check, report)
+    evalkw = (; targets, layouts, n, maxsize, maxpolys, report)
 
     R = typeof(seed)
     G = typeof(first(_canonicalforms(seed)))
     torep(vmf) = minimum(apply_symmetry(g, vmf) for g in symmetries)
 
     # What the prior search found, by orbit, under the caps it ran with.
-    caps = (; maxsize, maxpolys, isbounded_check)
-    priorparams = nothing
+    priorparams = isnothing(prior) ? nothing : prior.params
     outcomes = Dict{VertexMergedForm,NamedTuple}()
     if !isnothing(prior)
-        priorparams = hasproperty(prior, :params) ? prior.params : something(priorcaps, caps)
-        pc = (; priorparams.maxsize, priorparams.maxpolys, priorparams.isbounded_check)
-        pc.isbounded_check == isbounded_check && pc.maxsize <= maxsize && pc.maxpolys <= maxpolys ||
-            throw(ArgumentError("the prior search ran with $pc, which this search, with $caps, cannot reuse"))
+        pc = (; priorparams.maxsize, priorparams.maxpolys)
+        pc.maxsize <= maxsize && pc.maxpolys <= maxpolys ||
+            throw(ArgumentError("the prior search ran with caps $pc, larger than this one's"))
         outcomes = _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps=pc)
     end
-    params = (; maxsize, maxpolys, greed, greedmode, enable_rotations, isbounded_check, prune, prior=priorparams)
+    params = (; maxsize, maxpolys, greed, greedmode, enable_rotations, prior=priorparams)
     out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
@@ -681,7 +573,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
     seedrecord.kept = true
     _isvalid(level, 1) ||
         @warn "the seed itself is not valid: $(_status(level, 1)), $(seedrecord.verdict)"
-    prune && _prune!(pruned, level)
+    _prune!(pruned, level)
     _failed!(out.failed, level)
     _output!(out, level, [1], Int[], symmetries)
     parents = [seedrecord]
@@ -708,7 +600,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
                         count!(:pruned)
                         continue
                     end
-                    if prune && any(img -> hasancestor(pruned, img), images)
+                    if any(img -> hasancestor(pruned, img), images)
                         push!(level.pruned, rep)
                         count!(:pruned)
                         continue
@@ -725,7 +617,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         counts[:time_evaluating] = @elapsed evaluated, ran = _evaluate_level!(level; evalkw...)
         foreach(((key, x),) -> count!(key, x), pairs(evaluated))
         isnothing(prior) || foreach(((key, x),) -> count!(key, x), pairs(ran))
-        prune && _prune!(pruned, level)
+        _prune!(pruned, level)
         _failed!(out.failed, level)
 
         selected = _select_children(level, children, greed, greedmode)
@@ -757,59 +649,9 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
 end
 
 """
-    carry_search(out, sources, targets; flip)
-
-Return the output `create_designs_target_vmf` would give for `targets` from `out`, its output for
-`sources`: the same targets in some order and turned some way, or, with `flip`, their mirror images. The
-tree is the same, its rule sets those of `out` relabeled, or mirrored with `flip`, and so are the forms of
-its `failed` records, if it has them.
-
-Each form is carried along the symmetry taking the sources onto the targets, a `TargetSymmetry` from the
-seed species of `sources` to those of `targets`, found as `target_symmetries` finds those of one set of
-targets, and each system is rebuilt from the first of its forms, so that it is numbered as that form
-says. The network, verdicts, counts of structures and expansions carry over as they are, since neither
-relabeling nor mirroring changes them. Every species must be a `UnitSquare`.
-"""
-function carry_search(out, sources::AbstractVector{<:Polyform}, targets::AbstractVector{<:Polyform}; flip::Bool)
-    n = nsites(UnitSquare)
-    sourcelayouts = fully_addressable_layouts(sources)
-    seed = fully_addressable_designs(targets, UnitSquare)
-    layouts = fully_addressable_layouts(targets)
-    seedform = VertexMergedForm(nspecies(seed), species(seed, 1))
-    seedtargets = [implied_structure(seed, seedform, l) for l in layouts]
-
-    # Each source, mirrored with `flip`, onto a distinct target, as in `target_symmetries`.
-    choices = [[(t, m) for (t, p) in enumerate(seedtargets) for m in _layoutmatches(p, flip ? _mirrored_layout(l, n) : l, n)]
-               for l in sourcelayouts]
-    combo = findfirst(c -> allunique(first.(c)), collect(Iterators.product(choices...)))
-    isnothing(combo) && throw(ArgumentError("the targets are not the sources$(flip ? "' mirror images" : "")"))
-    perm, turn = zeros(Int, nspecies(seed)), zeros(Int, nspecies(seed))
-    for (l, (_, m)) in zip(sourcelayouts, collect(Iterators.product(choices...))[combo]), (a, (s, r)) in enumerate(m)
-        perm[l.species[a]], turn[l.species[a]] = s, r
-    end
-    g = TargetSymmetry(perm, turn, flip)
-
-    vmfs = [[apply_symmetry(g, v) for v in forms] for forms in out.vmfs]
-    systems = [rules_from_vmf(seed, first(forms)) for forms in vmfs]
-    carried = (; systems, network=copy(out.network), vmfs, verdicts=copy(out.verdicts),
-               nstructures=copy(out.nstructures), expanded=copy(out.expanded),
-               nvariants=hasproperty(out, :nvariants) ? copy(out.nvariants) : fill(-1, length(out.systems)))
-    # The fields of outputs made since these were kept.
-    hasproperty(out, :lpoutcomes) && (carried = (; carried..., lpoutcomes=copy(out.lpoutcomes)))
-    hasproperty(out, :maxsizes) && (carried = (; carried..., maxsizes=copy(out.maxsizes)))
-    if hasproperty(out, :failed)
-        f = out.failed
-        failed = (vmfs=[apply_symmetry(g, v) for v in f.vmfs], reasons=copy(f.reasons), nstructures=copy(f.nstructures),
-                  lpoutcomes=copy(f.lpoutcomes))
-        hasproperty(f, :maxsizes) && (failed = (; failed..., maxsizes=copy(f.maxsizes)))
-        carried = (; carried..., failed)
-    end
-    hasproperty(out, :params) && (carried = (; carried..., params=out.params))
-    return carried
-end
-
-"""
-    create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys, greed=nothing, greedmode, enable_rotations=true, verbose=false, isbounded_check=true, prune=true, stats=nothing, levels=nothing, report=nothing, prior=nothing, priorcaps=nothing)
+    create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys,
+                              greed=nothing, greedmode, enable_rotations=true, verbose=false, stats=nothing,
+                              levels=nothing, report=nothing, prior=nothing)
 
 Return the output of `_search_designs_target_vmf` from `fully_addressable_designs(targets, particlespecies)`.
 """
@@ -820,29 +662,23 @@ function create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particle
                                    greedmode::Symbol,
                                    enable_rotations::Bool=true,
                                    verbose::Bool=false,
-                                   isbounded_check::Bool=true,
-                                   prune::Bool=true,
                                    stats=nothing,
                                    levels=nothing,
                                    report=nothing,
-                                   prior=nothing,
-                                   priorcaps=nothing)
+                                   prior=nothing)
     seed = fully_addressable_designs(targets, particlespecies)
     return _search_designs_target_vmf(seed, targets; maxsize, maxpolys, greed, greedmode, enable_rotations, verbose,
-                                      isbounded_check, prune, stats, levels, report, prior, priorcaps)
+                                      stats, levels, report, prior)
 end
 
 """
     extend_designs_target_vmf(prior, targets, particlespecies; maxsize, maxpolys, greed, greedmode, kwargs...)
 
-Return the output of the search for `targets` under the given keywords, see `create_designs_target_vmf`,
-made from `prior`, the output of an earlier search for them, as `_search_designs_target_vmf` describes:
-the output of the search run afresh, but for the times and `params`, at the cost only of what `prior` did
-not evaluate. The keywords are the new search's, usually a larger `greed`, `maxpolys` or `maxsize` than
-`prior`'s, and `prior`'s caps are read from its `params`, or, for an output without them, given as
-`priorcaps`. Under `:parent` greed, raising `greed` or `maxpolys` keeps everything in `prior`: a record that
-allowed too many structures before allows more than any that did not, so it ranks below them. Raising
-`maxsize` can make valid a record that ranks above some `prior` kept, and so displace them.
+Return the search for `targets` under the given keywords, see `create_designs_target_vmf`, made from
+`prior`, an earlier search for them with caps no larger, as `expand_output` gives it: the same output as a
+fresh search, but for the times and `params`, at the cost only of what `prior` did not evaluate. Under
+`:parent` greed, raising `greed` or `maxpolys` keeps everything `prior` kept; raising `maxsize` can make
+valid a record that ranks above some `prior` kept, and so displace them.
 """
 extend_designs_target_vmf(prior, targets, particlespecies::ParticleSpecies; kwargs...) =
     create_designs_target_vmf(targets, particlespecies; prior, kwargs...)
@@ -854,20 +690,3 @@ Search for the single target `target`, see the method taking a vector of targets
 """
 create_designs_target_vmf(target::Polyform, particlespecies::ParticleSpecies; kwargs...) =
     create_designs_target_vmf([target], particlespecies; kwargs...)
-
-"""
-    network_to_tree(network::SimpleDiGraph)
-
-Return the tree, as a `SimpleGraph` on the same vertices, linking each system of `network`, as
-`_search_designs_target_vmf` returns it, to its first parent only, the parent of lowest vertex number,
-which is the first to have generated it. The systems are not needed, since every parent precedes its
-children, and the seed is vertex 1.
-"""
-function network_to_tree(network::SimpleDiGraph)
-    tree = SimpleGraph(nv(network))
-    for v in 1:nv(network)
-        ins = inneighbors(network, v)
-        isempty(ins) || add_edge!(tree, minimum(ins), v)
-    end
-    return tree
-end

@@ -2,7 +2,7 @@
 ### edge in the color of its site, with a curve joining every two binding sites the rules let bind. Several
 ### rule sets can be drawn side by side, each on its own terms.
 ###
-### Needs CairoMakie and GLMakie in the active environment.
+### Run in the plotting environment, scripts/plotting.
 
 using Roly
 using LinearAlgebra: Diagonal, Symmetric, diagind, dot, eigen, norm, pinv

@@ -21,10 +21,11 @@
 ### `double = true` counts every target, each mirror image too; the default counts each target and its
 ### mirror image once, as the searches ran, only the targets in `results`, not those in `mirrors`.
 ###
-### Run from Crafts.jl, in the REPL:
-###     julia --project=scripts
+### Reads the class files with JLD2 alone, without the search. Run from Crafts.jl, in the plotting
+### environment, in the REPL:
+###     julia --project=scripts/plotting
 ###     julia> include("scripts/plotting/polyomino_pair_figs.jl")
-### or from the terminal: `julia --project=scripts scripts/plotting/polyomino_pair_figs.jl`, which makes
+### or from the terminal: `julia --project=scripts/plotting scripts/plotting/polyomino_pair_figs.jl`, which makes
 ### the figures of `plot_polyomino_searches`. Defining `PLOT = false` before the include only defines
 ### everything; then e.g. `figure_computation(load_searches(); pairorder=:max)`.
 

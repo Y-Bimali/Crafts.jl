@@ -1,12 +1,11 @@
 ### Drawing of the designability Hasse diagram of planar rules of unit squares, as `rules_hasse` in
-### ../hasse.jl computes it: one node per designable set, the smallest sets on top and the set of all
-### structures at the bottom, each node showing the structures it is the first to contain.
+### ../analysis/hasse.jl computes it: one node per designable set, the smallest sets on top and the set
+### of all structures at the bottom, each node showing the structures it is the first to contain.
 ###
-### Needs Oscar as well as CairoMakie and GLMakie, which the scripts environment has: run with
-### `julia --project=scripts` from Crafts.jl.
+### Needs Oscar: run in the plotting environment, scripts/plotting.
 
 include(joinpath(@__DIR__, "plotbindingrules.jl"))
-include(joinpath(@__DIR__, "..", "hasse.jl"))
+include(joinpath(@__DIR__, "..", "analysis", "hasse.jl"))
 
 # Colors of the nodes' backgrounds and of the lines between nodes, and the marking of the target: a
 # background paler than a node's, the thin black outline, in points, of it and of the sets within the

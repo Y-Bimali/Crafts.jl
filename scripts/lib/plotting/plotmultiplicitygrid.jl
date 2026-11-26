@@ -2,9 +2,10 @@
 ### distinct point drawn once and colored by its multiplicity, the number of times it occurs in its set,
 ### on one color scale for the whole grid.
 ###
-### Needs CairoMakie in the active environment, which the scripts environment has.
+### Run in the plotting environment, scripts/plotting.
 
-using CairoMakie
+using CairoMakie, Graphs
+include("plotdata.jl")
 
 # Ticks as given, a vector of numbers labeled as they print, or anything else Makie takes.
 _ticks(t::AbstractVector{<:Real}) = (t, string.(t))
@@ -37,11 +38,7 @@ function plot_multiplicity_grid(panels; ncols=4, xlabel="", ylabel="", xscale=id
                                 ntitle=true, markersize=11, panelsize=(340, 250), fontsize=13,
                                 filename=nothing, px_per_unit=1.5)
     muted = "#52514e"
-    counts = map(panels) do (_, pts)
-        d = Dict{eltype(pts),Int}()
-        foreach(p -> d[p] = get(d, p, 0) + 1, pts)
-        d
-    end
+    counts = [multiplicities(pts) for (_, pts) in panels]
     mmax = max(2, maximum(maximum(values(d); init=1) for d in counts))
     crange = (1, mmax)
 

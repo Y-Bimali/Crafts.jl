@@ -15,7 +15,7 @@
 ### Cost is dominated by the number of faces, about 20 µs per face, and that number is exponential in
 ### the worst case: when the rows of M are linearly independent every subset is a face, 2^n of them.
 ###
-### Needs Oscar, which the scripts environment has: run with `julia --project=scripts` from Crafts.jl.
+### Needs Oscar: run in the plotting environment, scripts/plotting.
 
 using Crafts, Roly
 # Both only imported, and qualified throughout: Oscar exports many names that Graphs, Makie and JLD2

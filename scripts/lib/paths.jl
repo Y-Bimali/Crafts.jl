@@ -1,6 +1,6 @@
-### Where the scripts keep their results: the data and figs folder beside the Crafts.jl repository, outside it so
-### that results never enter its history. Exploratory evaluations go in its `explore` subfolder. Setting
-### the environment variable CRAFTS_DATA puts the folder elsewhere.
+### Where the scripts keep their results: the data and figs folders beside the Crafts.jl repository, outside it
+### so that results never enter its history. The environment variables CRAFTS_DATA and CRAFTS_FIGS put them
+### elsewhere.
 
 const DATA_DIR = get(ENV, "CRAFTS_DATA", normpath(joinpath(@__DIR__, "..", "..", "..", "data")))
 const FIGS_DIR = get(ENV, "CRAFTS_FIGS", normpath(joinpath(@__DIR__, "..", "..", "..", "figs")))

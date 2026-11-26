@@ -2,35 +2,16 @@
 ### the count on the left and the sets on the right, each set drawn as its structures side by side in a
 ### box, each structure a block of unit squares colored by the species count of its own search.
 ###
-### Needs CairoMakie in the active environment, which the scripts environment has.
+### Run in the plotting environment, scripts/plotting.
 
-using CairoMakie
-
-"""
-    system_nspecies(r)
-
-The species count of each system of a search output in the compact form of run/polyomino_searches.jl,
-`compact_output`'s: the seed's `nseed`, and every other system's one less than its parents', which are
-one level up; or, in the form saved before 2026-11-20, the largest seed vertex of each system, rows 1, 3,
-... of its `placements` column, the species being numbered 1 to the system's species count.
-"""
-function system_nspecies(r)
-    hasproperty(r, :placements) && return [Int(maximum(@view r.placements[1:2:end, j])) for j in axes(r.placements, 2)]
-    nspecies = zeros(Int, length(r.expanded))
-    nspecies[1] = r.nseed
-    # Every system comes after its parents.
-    for (parent, child) in sort!(collect(eachcol(r.edges)); by=last)
-        nspecies[child] = nspecies[parent] - 1
-    end
-    return nspecies
-end
+using CairoMakie, Graphs
+include("plotdata.jl")
 
 """
     lowest_species(r)
 
 The species count of the lowest level of a search, the fewest species of any rule set it found: `r`
-itself if it is already a count, or, for a search output in the compact form of run/polyomino_searches.jl,
-the least of `system_nspecies`.
+itself if it is already a count, or, for a search's `compact_output`, the least of `system_nspecies`.
 """
 lowest_species(r::Integer) = Int(r)
 lowest_species(r) = minimum(system_nspecies(r))

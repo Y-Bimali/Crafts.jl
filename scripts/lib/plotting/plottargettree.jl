@@ -1,11 +1,11 @@
-### Plotting of the results of the design searches, kept apart from the searches themselves.
-###
-### Needs CairoMakie and GLMakie in the active environment.
+### Drawing of a search tree: each rule set at its level and the number of structures it allows, joined to
+### its parent. Run in the plotting environment, scripts/plotting.
 
 using Crafts, Roly, Graphs
 using CairoMakie
 import GLMakie
 using Base.Threads
+include("plotdata.jl")
 
 # Whichever backend loaded last is active, and the REPL shows returned figures with it. Under CairoMakie
 # that opens a PNG in external viewers, so GLMakie is made active here and CairoMakie only saves files.
@@ -89,8 +89,7 @@ function _target_tree_data(rules::AbstractVector{<:BindingRules}, tree::Abstract
     ps = collect(Int, counts)
     ns = nspecies.(rules)
 
-    multiplicity = Dict{Tuple{Int,Int},Int}()
-    foreach(np -> multiplicity[np] = get(multiplicity, np, 0) + 1, zip(ns, ps))
+    multiplicity = multiplicities(zip(ns, ps))
     colorvalues, colorlabel = if colorby == :bonds
         nbonds.(rules), L"bonds"
     elseif colorby == :maxsize
@@ -181,8 +180,8 @@ end
                      filename=nothing, colormap=:viridis, figsize=nothing, target=nothing, counts=nothing,
                      maxsizes=nothing)
 
-Plot the tree of rule sets returned by `create_designs_target`, `rules` being the rule sets and `tree`
-the graph on their indices.
+Plot a tree of rule sets, as `network_to_tree` makes from a search's network, `rules` being the rule
+sets and `tree` the graph on their indices.
 
 Each level of the tree, whose rule sets share a number of species n, gets a horizontal axis, the root's
 at the top, with n to its left and the number of rule sets on it to its right. Every rule set is a point
@@ -233,7 +232,7 @@ end
 """
     plot_target_tree((rules, tree); kwargs...)
 
-Plot the `(rules, tree)` pair returned by `create_designs_target` as is, see the method taking them apart.
+Plot a `(rules, tree)` pair as is, see the method taking them apart.
 """
 plot_target_tree((rules, tree)::Tuple{AbstractVector{<:BindingRules},AbstractGraph}; kwargs...) =
     plot_target_tree(rules, tree; kwargs...)
@@ -244,7 +243,7 @@ plot_target_tree((rules, tree)::Tuple{AbstractVector{<:BindingRules},AbstractGra
                       filename=nothing, colormap=:viridis, figsize=nothing,
                       targets=fill(nothing, length(results)))
 
-Plot each `(rules, tree)` pair in `results`, as returned by `create_designs_target`, as `plot_target_tree`
+Plot each `(rules, tree)` pair in `results` as `plot_target_tree`
 would, side by side in a grid of `ncol` columns filled row by row, under the overall `title`.
 
 `subtitles` and `targets` hold the `title` and `target` of each plot, in the order of `results`; a
