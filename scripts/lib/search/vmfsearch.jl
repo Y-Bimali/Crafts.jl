@@ -124,6 +124,8 @@ that the bounded check and the enumeration are done once for all of them.
 
 - `rules`, `vmf`, `perm`: the rules of the group's first record, its form and the `canonize!`
   permutation of its graph. Every record's exact targets are carried into this numbering.
+- `key`: the smaller of the `canonical_id`s of its graph and of its mirror image's, by which greed breaks
+  ties independently of how species are numbered, see `_select_children`.
 - `mirror`: the group on the level whose graph is the mirror of this one, 0 if none, sharing the result
   of the bounded check.
 - `status`, `nstructures`: from `enumerate_bounded`, the count 0 unless `Bounded`.
@@ -135,6 +137,7 @@ mutable struct IsomorphGroup{R<:BindingRules}
     rules::R
     vmf::VertexMergedForm
     perm::Vector{Cint}
+    key::UInt128
     mirror::Int
     status::BoundedStatus
     nstructures::Int
@@ -212,7 +215,8 @@ SearchLevel{R,G}() where {R,G} =
 function _add_record!(level::SearchLevel{R}, vmf, rep, rules::R, (g, mirror, perm)) where {R}
     gi = get(level.bygraph, g, 0)
     if gi == 0
-        push!(level.groups, IsomorphGroup{R}(rules, vmf, perm, 0, Unevaluated, 0, 0, Int[]))
+        key = min(canonical_id(g), canonical_id(mirror))
+        push!(level.groups, IsomorphGroup{R}(rules, vmf, perm, key, 0, Unevaluated, 0, 0, Int[]))
         gi = length(level.groups)
         level.bygraph[g] = gi
         if mirror != g
@@ -387,33 +391,38 @@ end
 
 Return the positions of the records greed keeps, in the order they make up the next level's parents,
 `children[p]` being the records parent `p` generated, in order. Records are ranked by the number of
-structures their rules allow, fewest first, ties in order of creation.
+structures their rules allow, fewest first, then by their number of bonds, fewest first, then by their
+group's `key`.
 
-- `:level` keeps the `greed` best valid records of the whole level, and every other one tied with the last.
-- `:parent` keeps the `greed` best valid children of each parent, and every other one tied with the last, a
-  record kept by several only once.
+- `:level` keeps the `greed` best valid records of the whole level, and every other one tied with the last
+  on all three.
+- `:parent` keeps the `greed` best valid children of each parent, and every other one tied with the last on
+  all three, a record kept by several only once.
 - `:legacy` goes through the parents in turn, each keeping its `greed` best valid children not already
-  kept, ties broken by creation, and keeps that order, as the search before the vertex-merged forms did
-  (tag `pre-cleanup`), but for not skipping a child whose mirror image is kept, since that is a different
-  design here.
+  kept, ranked by the number of structures alone, ties broken by creation, and keeps that order, as the
+  search before the vertex-merged forms did (tag `pre-cleanup`), but for not skipping a child whose mirror
+  image is kept, since that is a different design here.
 
-Keeping ties makes the records kept under `:level` and `:parent` independent of the order the records were
-made in, so of how the seed's species are numbered. See DECISIONS.md.
+None of the three ranks depends on how the seed's species are numbered, nor changes under mirroring, so
+neither do the records kept under `:level` and `:parent`. Records still tied are the same rules up to
+relabeling or mirroring, which no such rank can order. See DECISIONS.md.
 """
 function _select_children(level::SearchLevel, children, greed, greedmode::Symbol)
-    rank(ks) = sort(ks; by=k -> (_nstructures(level, k), k))
-    valid(ks) = rank(filter(k -> _isvalid(level, k), ks))
+    rank(k) = (r = level.records[k]; (_nstructures(level, k), nbonds(r.rules), level.groups[r.group].key))
+    valid(ks; by=k -> (rank(k), k)) = sort(filter(k -> _isvalid(level, k), ks); by)
     function best(ks)
         ranked = valid(ks)
         (isnothing(greed) || length(ranked) <= greed) && return ranked
-        cut = _nstructures(level, ranked[greed])
-        return filter(k -> _nstructures(level, k) <= cut, ranked)
+        cut = rank(ranked[greed])
+        return filter(k -> rank(k) <= cut, ranked)
     end
 
     greedmode == :level && return best(collect(eachindex(level.records)))
-    greedmode == :parent && return rank(unique(reduce(vcat, [best(ks) for ks in children]; init=Int[])))
+    greedmode == :parent &&
+        return sort(unique(reduce(vcat, [best(ks) for ks in children]; init=Int[])); by=k -> (rank(k), k))
     kept, seen = Int[], Set{Int}()
-    for ks in children, k in first(valid(filter(k -> k ∉ seen, ks)), something(greed, typemax(Int)))
+    legacyrank(k) = (_nstructures(level, k), k)
+    for ks in children, k in first(valid(filter(k -> k ∉ seen, ks); by=legacyrank), something(greed, typemax(Int)))
         push!(kept, k)
         push!(seen, k)
     end
