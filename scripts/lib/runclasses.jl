@@ -17,6 +17,25 @@ const CONTEXT_FILES = ["src", "ext/CraftsConvexExt.jl", "scripts/lib/search.jl",
 # Run a command, its output, or `nothing` if it fails.
 _tryread(cmd) = try readchomp(pipeline(cmd; stderr=devnull)) catch; nothing end
 
+# The commit checked out at `root`, from git, or, where git is not installed, as on some cluster nodes, read
+# from .git: HEAD, then the branch it names, loose or packed. `nothing` if neither works.
+function _gitcommit(root)
+    commit = _tryread(`git -C $root rev-parse HEAD`)
+    isnothing(commit) || return commit
+    dir = joinpath(root, ".git")
+    isfile(joinpath(dir, "HEAD")) || return nothing
+    head = strip(read(joinpath(dir, "HEAD"), String))
+    startswith(head, "ref: ") || return String(head)
+    ref = head[6:end]
+    isfile(joinpath(dir, ref)) && return String(strip(read(joinpath(dir, ref), String)))
+    isfile(joinpath(dir, "packed-refs")) || return nothing
+    for line in eachline(joinpath(dir, "packed-refs"))
+        fields = split(line)
+        length(fields) == 2 && fields[2] == ref && return String(fields[1])
+    end
+    return nothing
+end
+
 # The SHA-1 of a file, or of a directory's .jl files, names and contents, in sorted order.
 function _filehash(path)
     isfile(path) && return bytes2hex(open(sha1, path))
@@ -34,8 +53,9 @@ end
     run_context()
 
 The context of a run, as a `Dict` saved in a class's `runs`: `started`, `host`, `julia`, `threads`, `args`,
-the command line's, `crafts_commit` and `crafts_dirty`, whether Crafts.jl had uncommitted changes, `roly`,
-its version and tree hash, `slack_tol`, see `SLACK_TOL`, and `files`, the SHA-1 of each of `CONTEXT_FILES`.
+the command line's, `crafts_commit` and `crafts_dirty`, whether Crafts.jl had uncommitted changes, `nothing`
+where git is not installed, `roly`, its version and tree hash, `slack_tol`, see `SLACK_TOL`, and `files`, the
+SHA-1 of each of `CONTEXT_FILES`, which tell the code apart even without git.
 """
 function run_context()
     root = pkgdir(Crafts)
@@ -43,7 +63,7 @@ function run_context()
     dirty = _tryread(`git -C $root status --porcelain`)
     return Dict{String,Any}("started" => string(now()), "host" => gethostname(), "julia" => string(VERSION),
                             "threads" => Threads.nthreads(), "args" => copy(ARGS),
-                            "crafts_commit" => _tryread(`git -C $root rev-parse HEAD`),
+                            "crafts_commit" => _gitcommit(root),
                             "crafts_dirty" => isnothing(dirty) ? nothing : !isempty(dirty),
                             "roly" => "$(roly.version) $(something(roly.tree_hash, roly.git_revision, "?"))",
                             "slack_tol" => SLACK_TOL,

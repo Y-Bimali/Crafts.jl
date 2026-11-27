@@ -30,9 +30,8 @@ cd "$SLURM_SUBMIT_DIR"
 [ -f scripts/run/polyomino_searches.jl ] || { echo "Submit from the Crafts.jl folder."; exit 1; }
 [ -n "${CRAFTS_DATA:-}" ] || { echo "Set CRAFTS_DATA to the folder for this run's results."; exit 1; }
 export CRAFTS_DATA
-# One Julia thread per CPU the job can use, which can be fewer than it reserved, as with
-# --hint=nomultithread on nodes with two threads per core. nproc would count OMP_NUM_THREADS instead.
-threads=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+source scripts/slurm/common.sh
+threads=$(usable_cpus)
 # The searches are already one per thread; keep the linear algebra libraries from starting threads of their own.
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
@@ -42,7 +41,7 @@ mkdir -p "$(dirname "$stopfile")"
 rm -f "$stopfile"
 
 echo "Job $SLURM_JOB_ID on $(hostname), $threads threads ($SLURM_CPUS_PER_TASK CPUs reserved), started $(date)"
-echo "Crafts.jl $(git rev-parse --short HEAD)$([ -n "$(git status --porcelain)" ] && echo ', with uncommitted changes')"
+echo "Crafts.jl $(commit)"
 echo "$(julia --version); the Manifest wants $(grep -m1 julia_version scripts/Manifest.toml)"
 echo "Arguments: $*"
 echo "Results in $CRAFTS_DATA"
