@@ -17,8 +17,11 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 [ -f scripts/test/runtests.jl ] || { echo "Submit from the Crafts.jl folder."; exit 1; }
+# One Julia thread per CPU the job can use, which can be fewer than it reserved, as with
+# --hint=nomultithread on nodes with two threads per core. nproc would count OMP_NUM_THREADS instead.
+threads=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
-echo "Job $SLURM_JOB_ID on $(hostname), $SLURM_CPUS_PER_TASK threads, started $(date)"
+echo "Job $SLURM_JOB_ID on $(hostname), $threads threads ($SLURM_CPUS_PER_TASK CPUs reserved), started $(date)"
 echo "Crafts.jl $(git rev-parse --short HEAD); $(julia --version); the Manifest wants $(grep -m1 julia_version scripts/Manifest.toml)"
-julia --project=scripts -t "$SLURM_CPUS_PER_TASK" scripts/test/runtests.jl
+julia --project=scripts -t "$threads" scripts/test/runtests.jl
