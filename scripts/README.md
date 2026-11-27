@@ -39,6 +39,7 @@ lib/
 run/polyomino_searches.jl   runs the polyomino searches
 plotting/                   scripts making figures from saved searches
 test/                       regression test of the search and its storage
+slurm/                      job scripts for running the searches on a Slurm cluster
 decisions/                  figures DECISIONS.md refers to
 ```
 
@@ -49,12 +50,30 @@ julia --project=scripts -t auto scripts/run/polyomino_searches.jl            # e
 julia --project=scripts -t auto scripts/run/polyomino_searches.jl 4 4-5 5-6  # these, in this order
 ```
 
+`maxsize`, `maxpolys` and `greed` can be set for the run as name=value before the classes, as in
+`maxpolys=8000 4 5 6`.
+
 A class is the singles of one size or the pairs of two sizes, saved in one file in
 `data/search-trees/polyominoes/`. The searches of a class run side by side on the threads, the file is
 saved every 5 minutes, and targets already in it are skipped, so a run that stops picks up where it left
 off. To stop cleanly, press Ctrl-C or create `data/search-trees/polyominoes/STOP`: the searches under way
 finish and the class is saved. LP anomalies, which point to a bug or a failed solve, are printed in full
 to the log in blocks starting `!!!`, so `grep '!!!'` finds them.
+
+## On a Slurm cluster
+
+`slurm/polyomino_searches.sbatch` runs the searches as a job on one node, a search per thread, and
+`slurm/test.sbatch` runs the regression test; how to submit, stop and resume is at the top of each. Once,
+on a login node, since compute nodes often have no internet:
+
+```
+julia --version    # should match julia_version in scripts/Manifest.toml
+julia --project=scripts -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+```
+
+Then from Crafts.jl, `sbatch scripts/slurm/test.sbatch`, and, with a results folder of its own for each set
+of parameters, as in
+`CRAFTS_DATA=$HOME/crafts-runs/singles-8k sbatch scripts/slurm/polyomino_searches.sbatch maxpolys=8000 4 5 6 7 8`.
 
 ## Reading results
 

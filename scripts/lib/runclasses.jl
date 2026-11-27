@@ -59,9 +59,11 @@ _seconds(t) = t < 120 ? "$(round(t; digits=1)) s" : t < 7200 ? "$(round(t / 60; 
 Search every target of `class` of `family` not yet in its file, and return the file's contents as
 `load_classfile` reads them. Of a target and its mirror image, only the one whose key comes first is
 searched, the other linked to it in `mirrors`. The searches run side by side on the threads Julia has,
-and the class is saved every `saveevery` seconds and when it ends. A target already in the file is
-skipped, so a run stopped picks up where it left off. Ctrl-C, or creating `family.stopfile`, stops the
-run once the searches under way finish, after saving.
+and the class is saved every `saveevery` seconds and when it ends, to a temporary file then moved onto
+the class's, so that a run killed while saving leaves the last save whole. A target already in the file
+is skipped, so a run stopped picks up where it left off; the file's searches must all have run with
+`family.params(class)`. Ctrl-C, or creating `family.stopfile`, stops the run once the searches under way
+finish, after saving.
 
 An LP anomaly points to a bug or a failed solve, so each is printed in full as it happens, in a block
 starting `!!!`, and the class's are listed at its end.
@@ -73,6 +75,10 @@ function run_class!(family, class; saveevery=300)
     runs = saved["runs"]
     ps = family.params(class)
     label = family.label(class)
+    other = [key for (key, p) in params if p != ps]
+    isempty(other) ||
+        error("$label: $(length(other)) searches in $path ran with other parameters, $(params[first(other)]) " *
+              "for $(first(other)), where this run has $ps. Put this run's results elsewhere, see CRAFTS_DATA.")
 
     # Links to the mirror images that come first, before searching.
     allkeys = family.keys(class)
@@ -87,7 +93,10 @@ function run_class!(family, class; saveevery=300)
 
     isempty(todo) || push!(runs, run_context())
     runindex = length(runs)
-    save() = jldsave(path; results, mirrors, times, stats, levels, params, run, runs, levelkeys=string.(LEVEL_KEYS))
+    function save()
+        jldsave(path * ".part"; results, mirrors, times, stats, levels, params, run, runs, levelkeys=string.(LEVEL_KEYS))
+        mv(path * ".part", path; force=true)
+    end
     lk = ReentrantLock()
     stop = Threads.Atomic{Bool}(false)
     jobs = Channel{Any}(length(todo))
