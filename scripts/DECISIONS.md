@@ -100,6 +100,24 @@ the first's mirrored (`carry_search`), every system the mirror image of the firs
 does not change under mirroring, this is what a search of the mirror image would find, up to the order
 of the systems.
 
+## Several processes on many threads
+
+Julia pauses every thread of a process for each garbage collection. Run as one process on a 128-thread
+node (pairs 4-4 to 4-6 without greed, maxpolys 8000, job 3313803), the searches kept the threads only a
+quarter busy (25.5% CPU efficiency), though more than 128 searches' worth of work was waiting for the first
+3 hours, and each search took about 3 times as long as on a laptop with 8 threads; the heap reached 258 GB.
+So `run_class!` can run its searches on worker processes (`procs=N`, `start_workers`), each with its own
+heap and collector, one search per thread as before, results saved by the main process. Each worker has
+an interactive thread the searches never run on, which receives them and returns their results: without
+it, a search holding the thread that does this held back every result and new search of its process, and
+pairs 4-5 took 68 rather than 27 minutes.
+
+On a laptop with 16 threads (pairs 4-5 without greed, maxpolys 8000), the searches' summed time fell from
+4.56 h on one process to 3.33 h on 2 of 8 threads, and GC from 20% to 18% of the time; 4 processes of 4
+gave 2.62 h and 13%, but ran before the interactive thread was added. The class's time is set by its
+slowest search, about 27 minutes in each, so the runs took 29.1, 26.6 and 27.6 minutes. One process per 16
+threads is a guess from these runs and has to be checked on the cluster.
+
 ## Storage
 
 A search's output is stored compactly (`compact_output`): each system as the merge that makes its first

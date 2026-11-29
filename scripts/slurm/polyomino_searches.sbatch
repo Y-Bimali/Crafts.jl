@@ -1,10 +1,12 @@
 #!/bin/bash -l
-# Runs scripts/run/polyomino_searches.jl as a Slurm job: one node, one Julia process, a search per thread.
+# Runs scripts/run/polyomino_searches.jl as a Slurm job: one node, a search per thread.
 #
 # Submit from the Crafts.jl folder, naming the folder this run's results go to:
 #     CRAFTS_DATA=$HOME/crafts-runs/singles-8k sbatch scripts/slurm/polyomino_searches.sbatch maxpolys=8000 4 5 6 7 8
 # The arguments after the script are the driver's: name=value settings, then the classes, in order. Submitting
-# the same command again resumes: the searches already saved are skipped.
+# the same command again resumes: the searches already saved are skipped. With many threads, add procs=N to
+# split them among N Julia processes, about one per 16 threads, as in procs=8 on 128: in a single process,
+# garbage collection stalls every thread at once, and on 128 threads kept them a quarter busy.
 #
 # Half an hour before the time limit the job creates the STOP file, so that the searches under way finish
 # and the class is saved. Create it yourself to stop early:

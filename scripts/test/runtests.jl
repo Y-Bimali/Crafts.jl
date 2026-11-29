@@ -2,7 +2,8 @@
 ### - every search of the fixture, run again, gives the same compact output and counts,
 ### - a compact output expands and compacts back to itself,
 ### - extending a search with a larger greed gives what a fresh search with it does, reusing its outcomes,
-### - a mirror image's search, carried over from its image's, is what a fresh search of it finds.
+### - a mirror image's search, carried over from its image's, is what a fresh search of it finds,
+### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
 using Test
@@ -46,5 +47,18 @@ const NOTIME = k -> !startswith(string(k), "time_")
         graphs(o, which) = Set(first(Crafts._canonicalforms(r)) for (r, e) in zip(o.systems, o.expanded) if which(e))
         @test graphs(carried, _ -> true) == graphs(fresh, _ -> true)
         @test graphs(carried, identity) == graphs(fresh, identity)
+    end
+
+    @testset "worker processes" begin
+        dir = mktempdir()
+        family(name) = merge(POLYOMINOES, (; file=class -> joinpath(dir, "$name.jld2"), stopfile=joinpath(dir, "STOP")))
+        threads = redirect_stdout(() -> run_class!(family("threads"), (5,)), devnull)
+        start_workers(2, [joinpath(@__DIR__, "..", "lib", "classes", "polyominoes.jl"), joinpath(@__DIR__, "..", "lib", "runclasses.jl")])
+        procs = redirect_stdout(() -> run_class!(family("workers"), (5,)), devnull)
+        rmprocs(workers())
+        ks = keys(threads["results"])
+        @test procs["runs"][end]["workers"] == 2 && Set(keys(procs["results"])) == Set(ks)
+        @test all(isequal(procs["results"][k], threads["results"][k]) for k in ks)
+        @test all(filter(((s, _),) -> NOTIME(s), procs["stats"][k]) == filter(((s, _),) -> NOTIME(s), threads["stats"][k]) for k in ks)
     end
 end

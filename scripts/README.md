@@ -51,7 +51,8 @@ julia --project=scripts -t auto scripts/run/polyomino_searches.jl 4 4-5 5-6  # t
 ```
 
 `maxsize`, `maxpolys` and `greed` can be set for the run as name=value before the classes, as in
-`maxpolys=8000 4 5 6`.
+`maxpolys=8000 4 5 6`, and `procs=N` runs the searches on N Julia processes sharing the threads, each with
+its own garbage collector: with more than about 16 threads, use one process per 16.
 
 A class is the singles of one size or the pairs of two sizes, saved in one file in
 `data/search-trees/polyominoes/`. The searches of a class run side by side on the threads, the file is

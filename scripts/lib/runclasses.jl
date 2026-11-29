@@ -7,7 +7,7 @@
 ### - `label(class)`: its name in the log, and `describe(class, key)`: a key's targets, in reports,
 ### and `stopfile`, a file whose creation stops the run between searches. See lib/classes/polyominoes.jl.
 
-using Dates, SHA, Pkg
+using Dates, SHA, Pkg, Distributed
 
 # The files of the search, relative to Crafts.jl, hashed into each run's context, with src as one hash.
 const CONTEXT_FILES = ["src", "ext/CraftsConvexExt.jl", "scripts/lib/search.jl", "scripts/lib/search",
@@ -52,7 +52,9 @@ end
 """
     run_context()
 
-The context of a run, as a `Dict` saved in a class's `runs`: `started`, `host`, `julia`, `threads`, `args`,
+The context of a run, as a `Dict` saved in a class's `runs`: `started`, `host`, `julia`, `threads`, the
+main process's, `workers`, the number of worker processes the searches ran on, 0 if none, see
+`start_workers`, and `worker_threads`, the threads of each, `args`,
 the command line's, `crafts_commit` and `crafts_dirty`, whether Crafts.jl had uncommitted changes, `nothing`
 where git is not installed, `roly`, its version and tree hash, `slack_tol`, see `SLACK_TOL`, and `files`, the
 SHA-1 of each of `CONTEXT_FILES`, which tell the code apart even without git.
@@ -62,13 +64,56 @@ function run_context()
     roly = only(d for d in values(Pkg.dependencies()) if d.name == "Roly")
     dirty = _tryread(`git -C $root status --porcelain`)
     return Dict{String,Any}("started" => string(now()), "host" => gethostname(), "julia" => string(VERSION),
-                            "threads" => Threads.nthreads(), "args" => copy(ARGS),
+                            "threads" => Threads.nthreads(), "workers" => nprocs() > 1 ? nworkers() : 0,
+                            "worker_threads" => nprocs() > 1 ? remotecall_fetch(Threads.nthreads, first(workers())) : nothing,
+                            "args" => copy(ARGS),
                             "crafts_commit" => _gitcommit(root),
                             "crafts_dirty" => isnothing(dirty) ? nothing : !isempty(dirty),
                             "roly" => "$(roly.version) $(something(roly.tree_hash, roly.git_revision, "?"))",
                             "slack_tol" => SLACK_TOL,
                             "files" => Dict(f => _filehash(joinpath(root, f)) for f in CONTEXT_FILES))
 end
+
+"""
+    start_workers(n, files)
+
+Start `n` worker processes for `run_class!` to run its searches on, sharing out the threads of this one,
+and include `files` on each, to define the search, as here. Each process has its own memory and garbage
+collector: a collection stops only the threads of its own process, and its heap is smaller, so it takes less
+time. With many threads, a run is faster on several processes than on one. With `n` 1, start none.
+"""
+function start_workers(n, files)
+    n > 1 || return
+    m = max(1, Threads.nthreads() ÷ n)
+    # Each also has an interactive thread, on which the searches never run, to receive them and send back
+    # their results: tasks are not preempted, so on a thread a search holds they would wait for it to end.
+    pids = addprocs(n; exeflags=["--project=$(Base.active_project())", "--threads=$m,1"])
+    files = abspath.(files)
+    # As the driver does, keep only errors: the optimizer's warnings would otherwise flood the log.
+    code = Expr(:toplevel, [:(include($f)) for f in files]..., :(using Logging),
+                :(global_logger(ConsoleLogger(stderr, Logging.Error))))
+    Distributed.remotecall_eval(Main, pids, code)
+    return pids
+end
+
+# This process's time spent in garbage collection and its clock, in nanoseconds.
+_gcclock() = (Base.gc_time_ns(), time_ns())
+
+# One search of `run_class!`, run in the process it is called in: the output to save, with its time,
+# stats and levels, its LP anomalies, its number of systems, its lowest species and the process's `_gcclock`.
+# A call from the main process runs as a task tied to the interactive thread, so the search is spawned on
+# the others.
+_search(targets, ps) = fetch(Threads.@spawn _search_here(targets, ps))
+function _search_here(targets, ps)
+    st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
+    t = @elapsed out = create_designs_target_vmf(targets, UnitSquare; ps..., stats=st, levels=lv,
+                                                 report=a -> push!(anomalies, a))
+    return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
+            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), gc=_gcclock())
+end
+
+# The share of `(gc, clock)` spent in garbage collection since `(gc0, clock0)`.
+_gcshare((gc0, t0), (gc, t)) = (gc - gc0) / max(1, t - t0)
 
 # A duration, in the unit that reads best.
 _seconds(t) = t < 120 ? "$(round(t; digits=1)) s" : t < 7200 ? "$(round(t / 60; digits=1)) min" : "$(round(t / 3600; digits=2)) h"
@@ -78,15 +123,16 @@ _seconds(t) = t < 120 ? "$(round(t; digits=1)) s" : t < 7200 ? "$(round(t / 60; 
 
 Search every target of `class` of `family` not yet in its file, and return the file's contents as
 `load_classfile` reads them. Of a target and its mirror image, only the one whose key comes first is
-searched, the other linked to it in `mirrors`. The searches run side by side on the threads Julia has,
-and the class is saved every `saveevery` seconds and when it ends, to a temporary file then moved onto
-the class's, so that a run killed while saving leaves the last save whole. A target already in the file
+searched, the other linked to it in `mirrors`. The searches run side by side, one per thread, on the worker
+processes if there are any, see `start_workers`, and otherwise on this one. The class is saved every
+`saveevery` seconds and when it ends, to a temporary file then moved onto the class's, so that a run killed while saving leaves the last save whole. A target already in the file
 is skipped, so a run stopped picks up where it left off; the file's searches must all have run with
 `family.params(class)`. Ctrl-C, or creating `family.stopfile`, stops the run once the searches under way
 finish, after saving.
 
-An LP anomaly points to a bug or a failed solve, so each is printed in full as it happens, in a block
-starting `!!!`, and the class's are listed at its end.
+An LP anomaly points to a bug or a failed solve, so each is printed in full when its search ends, in a
+block starting `!!!`, and the class's are listed at its end. Each search's line in the log, and the class's
+at its end, give the share of time its process has spent in garbage collection since the class started.
 """
 function run_class!(family, class; saveevery=300)
     path = family.file(class)
@@ -124,30 +170,45 @@ function run_class!(family, class; saveevery=300)
     close(jobs)
     done, elapsed, lastsave, start = Threads.Atomic{Int}(0), Threads.Atomic{Float64}(0.0), Ref(time()), time()
 
+    pids = nprocs() > 1 ? workers() : [myid()]
+    gc0 = Dict(pid => remotecall_fetch(_gcclock, pid) for pid in unique(pids))
+    gclast = copy(gc0)
     anomalies = Any[]
-    report(key) = a -> lock(lk) do
-        println("\n!!! [$label] $key, targets ", family.describe(class, key))
-        print_lp_anomaly(stdout, a)
-        push!(anomalies, key)
-    end
 
-    function worker()
+    function worker(pid)
         for key in jobs
             (stop[] || isfile(family.stopfile)) && (stop[] = true; break)
-            st, lv = Dict{Symbol,Real}(), Dict{Symbol,Real}[]
-            t = @elapsed out = create_designs_target_vmf(family.targets(class, key), UnitSquare; ps..., stats=st,
-                                                         levels=lv, report=report(key))
-            Threads.atomic_add!(elapsed, t)
+            targets = family.targets(class, key)
+            s = try
+                pid == myid() ? _search(targets, ps) : remotecall_fetch(_search, pid, targets, ps)
+            catch e
+                # A worker failed, was interrupted or was killed: stop, saving the searches done.
+                (e isa ProcessExitedException || e isa RemoteException) || rethrow()
+                if !stop[]
+                    stop[] = true
+                    println("\n$label: the search of $key on worker $pid failed, stopping:")
+                    showerror(stdout, e)
+                    println()
+                end
+                break
+            end
+            Threads.atomic_add!(elapsed, s.time)
             k = Threads.atomic_add!(done, 1) + 1
             lock(lk) do
-                results[key], times[key], stats[key], levels[key], params[key] = compact_output(out), t, st, level_matrix(lv), ps
+                for a in s.anomalies
+                    println("\n!!! [$label] $key, targets ", family.describe(class, key))
+                    print_lp_anomaly(stdout, a)
+                    push!(anomalies, key)
+                end
+                results[key], times[key], stats[key], levels[key], params[key] = s.result, s.time, s.stats, s.levels, ps
                 run[key] = runindex
-                lowest = minimum(nspecies, out.systems)
+                gclast[pid] = s.gc
                 remaining = (time() - start) / k * (length(todo) - k)
-                println("[$label $k/$(length(todo))] $key: $(_seconds(t)), $(length(out.systems)) systems, ",
-                        "lowest $lowest species; enumerating $(_seconds(get(st, :time_enumerating, 0.0))), ",
-                        "hull $(_seconds(get(st, :time_hull, 0.0))); class done in ~$(_seconds(remaining))",
-                        get(st, :lpanomalies, 0) > 0 ? "; !!! $(st[:lpanomalies]) LP ANOMALIES" : "")
+                println("[$label $k/$(length(todo))] $key: $(_seconds(s.time)), $(s.nsystems) systems, ",
+                        "lowest $(s.lowest) species; enumerating $(_seconds(get(s.stats, :time_enumerating, 0.0))), ",
+                        "hull $(_seconds(get(s.stats, :time_hull, 0.0))); GC $(round(Int, 100_gcshare(gc0[pid], s.gc)))%",
+                        length(pids) > 1 ? " on worker $pid" : "", "; class done in ~$(_seconds(remaining))",
+                        get(s.stats, :lpanomalies, 0) > 0 ? "; !!! $(s.stats[:lpanomalies]) LP ANOMALIES" : "")
                 flush(stdout)
                 if time() - lastsave[] > saveevery
                     save()
@@ -157,7 +218,12 @@ function run_class!(family, class; saveevery=300)
         end
     end
 
-    tasks = [Threads.@spawn(worker()) for _ in 1:Threads.nthreads()]
+    # A task per thread of each worker process, waiting on its searches, or per thread of this one, running them.
+    tasks = if nprocs() > 1
+        [@async(worker(pid)) for pid in pids for _ in 1:remotecall_fetch(Threads.nthreads, pid)]
+    else
+        [Threads.@spawn(worker(myid())) for _ in 1:Threads.nthreads()]
+    end
     try
         foreach(wait, tasks)
     catch e
@@ -169,6 +235,9 @@ function run_class!(family, class; saveevery=300)
     finally
         lock(save, lk)
     end
+    gcshares = [_gcshare(gc0[pid], gclast[pid]) for pid in keys(gc0) if gclast[pid] != gc0[pid]]
+    isempty(gcshares) || println("=== $label: garbage collection took $(round(Int, 100sum(gcshares) / length(gcshares)))% of the ",
+                                 length(pids) > 1 ? "worker processes' time, on average" : "time")
     println("=== $label: $(done[]) searched in $(_seconds(time() - start)) ($(_seconds(elapsed[])) of searching), ",
             "$(length(results)) of $(length(allkeys)) in the file, the other $(length(mirrors)) linked")
     isempty(anomalies) || println("!!! $label: $(length(anomalies)) LP anomalies, in ", join(unique(anomalies), ", "),
