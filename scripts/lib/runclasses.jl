@@ -6,6 +6,7 @@
 ### - `params(class)`: the keywords of `create_designs_target_vmf` its searches run with,
 ### - `label(class)`: its name in the log, and `describe(class, key)`: a key's targets, in reports,
 ### and `stopfile`, a file whose creation stops the run between searches. See lib/classes/polyominoes.jl.
+### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`.
 
 using Dates, SHA, Pkg, Distributed
 
@@ -115,6 +116,27 @@ end
 # The share of `(gc, clock)` spent in garbage collection since `(gc0, clock0)`.
 _gcshare((gc0, t0), (gc, t)) = (gc - gc0) / max(1, t - t0)
 
+"""
+    save_whole(path; data...)
+
+Save `data` to `path` with `jldsave`, by way of a temporary file named for this process then moved onto
+`path`, so that a run killed while saving leaves the last save whole, and runs sharing a folder never
+write the same temporary file.
+"""
+function save_whole(path; data...)
+    part = "$path.part-$(gethostname())-$(getpid())"
+    jldsave(part; data...)
+    mv(part, path; force=true)
+end
+
+# Whether the run is asked to stop: by `family.stopfile`, which stops every run sharing the data folder, or
+# by the file the environment variable CRAFTS_STOP names, if set, which stops this run only. The Slurm job
+# script sets CRAFTS_STOP for each job, so that the end of one job's time stops only that job.
+function _stoprequested(family)
+    own = get(ENV, "CRAFTS_STOP", "")
+    return isfile(family.stopfile) || (!isempty(own) && isfile(own))
+end
+
 # A duration, in the unit that reads best.
 _seconds(t) = t < 120 ? "$(round(t; digits=1)) s" : t < 7200 ? "$(round(t / 60; digits=1)) min" : "$(round(t / 3600; digits=2)) h"
 
@@ -125,10 +147,9 @@ Search every target of `class` of `family` not yet in its file, and return the f
 `load_classfile` reads them. Of a target and its mirror image, only the one whose key comes first is
 searched, the other linked to it in `mirrors`. The searches run side by side, one per thread, on the worker
 processes if there are any, see `start_workers`, and otherwise on this one. The class is saved every
-`saveevery` seconds and when it ends, to a temporary file then moved onto the class's, so that a run killed while saving leaves the last save whole. A target already in the file
-is skipped, so a run stopped picks up where it left off; the file's searches must all have run with
-`family.params(class)`. Ctrl-C, or creating `family.stopfile`, stops the run once the searches under way
-finish, after saving.
+`saveevery` seconds and when it ends, see `save_whole`. A target already in the file is skipped, so a run
+stopped picks up where it left off; the file's searches must all have run with `family.params(class)`. Ctrl-C, or creating `family.stopfile` or the file CRAFTS_STOP names, stops the run
+once the searches under way finish, after saving. Runs sharing a data folder must not run the same class.
 
 An LP anomaly points to a bug or a failed solve, so each is printed in full when its search ends, in a
 block starting `!!!`, and the class's are listed at its end. Each search's line in the log, and the class's
@@ -160,8 +181,7 @@ function run_class!(family, class; saveevery=300)
     isempty(todo) || push!(runs, run_context())
     runindex = length(runs)
     function save()
-        jldsave(path * ".part"; results, mirrors, times, stats, levels, params, run, runs, levelkeys=string.(LEVEL_KEYS))
-        mv(path * ".part", path; force=true)
+        save_whole(path; results, mirrors, times, stats, levels, params, run, runs, levelkeys=string.(LEVEL_KEYS))
     end
     lk = ReentrantLock()
     stop = Threads.Atomic{Bool}(false)
@@ -177,7 +197,7 @@ function run_class!(family, class; saveevery=300)
 
     function worker(pid)
         for key in jobs
-            (stop[] || isfile(family.stopfile)) && (stop[] = true; break)
+            (stop[] || _stoprequested(family)) && (stop[] = true; break)
             targets = family.targets(class, key)
             s = try
                 pid == myid() ? _search(targets, ps) : remotecall_fetch(_search, pid, targets, ps)
@@ -219,8 +239,11 @@ function run_class!(family, class; saveevery=300)
     end
 
     # A task per thread of each worker process, waiting on its searches, or per thread of this one, running them.
+    # The tasks of the processes take turns, so that the first searches go to each process in turn: neighboring
+    # keys often cost alike, and the slowest of a class would otherwise share one process while others idle.
     tasks = if nprocs() > 1
-        [@async(worker(pid)) for pid in pids for _ in 1:remotecall_fetch(Threads.nthreads, pid)]
+        nt = Dict(pid => remotecall_fetch(Threads.nthreads, pid) for pid in pids)
+        [@async(worker(pid)) for t in 1:maximum(values(nt)) for pid in pids if t <= nt[pid]]
     else
         [Threads.@spawn(worker(myid())) for _ in 1:Threads.nthreads()]
     end

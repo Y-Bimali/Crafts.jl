@@ -45,7 +45,7 @@ function run_all(classes=ARG_CLASSES; procs=PROCS)
         start_workers(procs, [joinpath(@__DIR__, "..", "lib", "classes", "polyominoes.jl"), joinpath(@__DIR__, "..", "lib", "runclasses.jl")])
         println("Searches on $(nworkers()) processes of $(remotecall_fetch(Threads.nthreads, first(workers()))) threads")
     end
-    jldsave(polypath("polyominoes.jld2"); matrices=POLYS, partners=PARTNERS)
+    save_whole(polypath("polyominoes.jld2"); matrices=POLYS, partners=PARTNERS)
     run_classes(POLYOMINOES, classes)
 end
 

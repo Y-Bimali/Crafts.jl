@@ -8,10 +8,15 @@
 # split them among N Julia processes, about one per 16 threads, as in procs=8 on 128: in a single process,
 # garbage collection stalls every thread at once, and on 128 threads kept them a quarter busy.
 #
-# Half an hour before the time limit the job creates the STOP file, so that the searches under way finish
-# and the class is saved. Create it yourself to stop early:
-#     touch $CRAFTS_DATA/search-trees/polyominoes/STOP
+# Half an hour before the time limit the job creates its own stop file, STOP-<job id>, so that the searches
+# under way finish and the class is saved. Create it yourself to stop that job early, or STOP to stop every
+# job using the folder, which a job then refuses to start under until it is removed:
+#     touch $CRAFTS_DATA/search-trees/polyominoes/STOP-<job id>    # or .../STOP
 # The class file is also saved every 5 minutes, so even a job killed outright loses little.
+#
+# Several jobs can share a results folder, each running other classes, sized to them with --cpus-per-task:
+# a class takes at least as long as its slowest search, which a bigger job does not shorten much. Never run
+# the same class in two jobs at once.
 #
 # Check the lines marked CHECK against your cluster's documentation before the first run. On nodes with two
 # threads per core, Slurm usually counts each thread as a CPU: ask for all of a node's threads, as in
@@ -37,10 +42,12 @@ threads=$(usable_cpus)
 # The searches are already one per thread; keep the linear algebra libraries from starting threads of their own.
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
-stopfile="$CRAFTS_DATA/search-trees/polyominoes/STOP"
-mkdir -p "$(dirname "$stopfile")"
-# A STOP file left from an earlier job would stop this one at once.
-rm -f "$stopfile"
+stopall="$CRAFTS_DATA/search-trees/polyominoes/STOP"
+mkdir -p "$(dirname "$stopall")"
+[ -e "$stopall" ] && { echo "$stopall exists and would stop this job at once: remove it to run."; exit 1; }
+# This job's own stop file, which the driver checks besides STOP, see _stoprequested in lib/runclasses.jl.
+stopfile="$stopall-$SLURM_JOB_ID"
+export CRAFTS_STOP="$stopfile"
 
 echo "Job $SLURM_JOB_ID on $(hostname), $threads threads ($SLURM_CPUS_PER_TASK CPUs reserved), started $(date)"
 echo "Crafts.jl $(commit)"
@@ -59,5 +66,6 @@ while kill -0 "$pid" 2>/dev/null; do
     status=0
     wait "$pid" || status=$?
 done
+rm -f "$stopfile"
 echo "Finished $(date), exit status $status"
 exit "$status"

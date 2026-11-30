@@ -75,6 +75,8 @@ julia --project=scripts -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
 Then from Crafts.jl, `sbatch scripts/slurm/test.sbatch`, and, with a results folder of its own for each set
 of parameters, as in
 `CRAFTS_DATA=$HOME/crafts-runs/singles-8k sbatch scripts/slurm/polyomino_searches.sbatch maxpolys=8000 4 5 6 7 8`.
+Jobs with the same parameters can share a folder, each running other classes, so that each can be sized to
+its classes and run at the same time as the others; never run one class in two jobs at once.
 
 ## Reading results
 
