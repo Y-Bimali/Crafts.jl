@@ -5,7 +5,8 @@
 ### - `targets(class, key)`: the targets of a key,
 ### - `params(class)`: the keywords of `create_designs_target_vmf` its searches run with,
 ### - `label(class)`: its name in the log, and `describe(class, key)`: a key's targets, in reports,
-### and `stopfile`, a file whose creation stops the run between searches. See lib/classes/polyominoes.jl.
+### and `stopfile`, a file whose creation stops the run between searches, and optionally `prior(class)`, the
+### file of earlier searches of the class to extend, as `load_classfile` reads it. See lib/classes/polyominoes.jl.
 ### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`.
 
 using Dates, SHA, Pkg, Distributed
@@ -102,13 +103,17 @@ _gcclock() = (Base.gc_time_ns(), time_ns())
 
 # One search of `run_class!`, run in the process it is called in: the output to save, with its time,
 # stats and levels, its LP anomalies, its number of systems, its lowest species and the process's `_gcclock`.
-# A call from the main process runs as a task tied to the interactive thread, so the search is spawned on
-# the others.
-_search(targets, ps) = fetch(Threads.@spawn _search_here(targets, ps))
-function _search_here(targets, ps)
+# `prior`, if not `nothing`, is the `result` and `params` of an earlier search of the targets, which this one
+# extends. A call from the main process runs as a task tied to the interactive thread, so the search is
+# spawned on the others.
+_search(targets, ps, prior=nothing) = fetch(Threads.@spawn _search_here(targets, ps, prior))
+function _search_here(targets, ps, prior)
     st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
-    t = @elapsed out = create_designs_target_vmf(targets, UnitSquare; ps..., stats=st, levels=lv,
-                                                 report=a -> push!(anomalies, a))
+    t = @elapsed begin
+        p = isnothing(prior) ? nothing : expand_output(prior.result, targets; params=prior.params)
+        out = create_designs_target_vmf(targets, UnitSquare; ps..., stats=st, levels=lv,
+                                        report=a -> push!(anomalies, a), prior=p)
+    end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
             nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), gc=_gcclock())
 end
@@ -148,8 +153,10 @@ Search every target of `class` of `family` not yet in its file, and return the f
 searched, the other linked to it in `mirrors`. The searches run side by side, one per thread, on the worker
 processes if there are any, see `start_workers`, and otherwise on this one. The class is saved every
 `saveevery` seconds and when it ends, see `save_whole`. A target already in the file is skipped, so a run
-stopped picks up where it left off; the file's searches must all have run with `family.params(class)`. Ctrl-C, or creating `family.stopfile` or the file CRAFTS_STOP names, stops the run
-once the searches under way finish, after saving. Runs sharing a data folder must not run the same class.
+stopped picks up where it left off; the file's searches must all have run with `family.params(class)`.
+With `family.prior`, each search extends the target's search in the prior file, which must have one, see
+`extend_designs_target_vmf`. Ctrl-C, or creating `family.stopfile` or the file CRAFTS_STOP names, stops the
+run once the searches under way finish, after saving. Runs sharing a data folder must not run the same class.
 
 An LP anomaly points to a bug or a failed solve, so each is printed in full when its search ends, in a
 block starting `!!!`, and the class's are listed at its end. Each search's line in the log, and the class's
@@ -190,6 +197,12 @@ function run_class!(family, class; saveevery=300)
     close(jobs)
     done, elapsed, lastsave, start = Threads.Atomic{Int}(0), Threads.Atomic{Float64}(0.0), Ref(time()), time()
 
+    prior = hasproperty(family, :prior) ? family.prior(class) : nothing
+    function priorof(key)
+        isnothing(prior) && return nothing
+        haskey(prior["results"], key) || error("$label: the prior searches have none of $key")
+        return (; result=prior["results"][key], params=prior["params"][key])
+    end
     pids = nprocs() > 1 ? workers() : [myid()]
     gc0 = Dict(pid => remotecall_fetch(_gcclock, pid) for pid in unique(pids))
     gclast = copy(gc0)
@@ -198,9 +211,9 @@ function run_class!(family, class; saveevery=300)
     function worker(pid)
         for key in jobs
             (stop[] || _stoprequested(family)) && (stop[] = true; break)
-            targets = family.targets(class, key)
+            targets, pr = family.targets(class, key), priorof(key)
             s = try
-                pid == myid() ? _search(targets, ps) : remotecall_fetch(_search, pid, targets, ps)
+                pid == myid() ? _search(targets, ps, pr) : remotecall_fetch(_search, pid, targets, ps, pr)
             catch e
                 # A worker failed, was interrupted or was killed: stop, saving the searches done.
                 (e isa ProcessExitedException || e isa RemoteException) || rethrow()

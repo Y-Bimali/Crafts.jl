@@ -93,6 +93,15 @@ the cut in most of those; the key decided all but 2 (4-4), 26 (4-5) and 36 (5-5)
 kept 1.05 to 1.08 times as many systems as breaking them by creation, with 1.03 to 1.05 times the
 enumerations.
 
+Keeping every tied child remains an option, `ties=:keep` (the default, as above, is `ties=:break`). Under
+`:parent` greed it keeps a superset of what `:break` keeps at every level, since each parent's children
+do not depend on the other parents, so a `:keep` search can extend a `:break` one and run only what that one
+did not. On pairs 4-4 and 4-5 at maxpolys 4000, extending gave the same output as a fresh `:keep` search,
+running 18% (4-4) and 25% (4-5) of the enumerations the fresh one ran. Comparing the two settles how much
+breaking ties costs: a `:keep` search can only match or improve on the fewest species and structures of the
+`:break` search it extends. With greed 5 at maxpolys 8000, `:break` did worse than the earlier searches,
+which broke ties by creation, in 2 of 1,490 5-6 and 6-6 searches, (3, 7) and (37, 39), each by one species.
+
 ## Mirror images are searched once (for polyomino pairs)
 
 Of a target and its mirror image, only the one whose key comes first is searched. The other's output is

@@ -387,28 +387,31 @@ end
 # ------ Greed and output
 
 """
-    _select_children(level, children, greed, greedmode)
+    _select_children(level, children, greed, greedmode, ties)
 
 Return the positions of the records greed keeps, in the order they make up the next level's parents,
 `children[p]` being the records parent `p` generated, in order. Records are ranked by the number of
-structures their rules allow, fewest first, then by their number of bonds, fewest first, then by their
-group's `key`.
+structures their rules allow, fewest first, and, with `ties` `:break`, then by their number of bonds, fewest
+first, then by their group's `key`; with `ties` `:keep`, by the number of structures alone.
 
 - `:level` keeps the `greed` best valid records of the whole level, and every other one tied with the last
-  on all three.
+  on the rank.
 - `:parent` keeps the `greed` best valid children of each parent, and every other one tied with the last on
-  all three, a record kept by several only once.
+  the rank, a record kept by several only once.
 - `:legacy` goes through the parents in turn, each keeping its `greed` best valid children not already
   kept, ranked by the number of structures alone, ties broken by creation, and keeps that order, as the
   search before the vertex-merged forms did (tag `pre-cleanup`), but for not skipping a child whose mirror
   image is kept, since that is a different design here.
 
 None of the three ranks depends on how the seed's species are numbered, nor changes under mirroring, so
-neither do the records kept under `:level` and `:parent`. Records still tied are the same rules up to
-relabeling or mirroring, which no such rank can order. See DECISIONS.md.
+neither do the records kept under `:level` and `:parent`, with either `ties`. Records still tied under
+`:break` are the same rules up to relabeling or mirroring, which no such rank can order. Under `:parent`,
+`:keep` keeps a superset of what `:break` keeps, level by level, since a parent's children do not depend on
+the other parents, so a search with it can extend one with `:break`. See DECISIONS.md.
 """
-function _select_children(level::SearchLevel, children, greed, greedmode::Symbol)
-    rank(k) = (r = level.records[k]; (_nstructures(level, k), nbonds(r.rules), level.groups[r.group].key))
+function _select_children(level::SearchLevel, children, greed, greedmode::Symbol, ties::Symbol)
+    rank(k) = ties == :keep ? (_nstructures(level, k),) :
+              (r = level.records[k]; (_nstructures(level, k), nbonds(r.rules), level.groups[r.group].key))
     valid(ks; by=k -> (rank(k), k)) = sort(filter(k -> _isvalid(level, k), ks); by)
     function best(ks)
         ranked = valid(ks)
@@ -478,8 +481,8 @@ end
 
 """
     _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform}; maxsize, maxpolys,
-                               greed, greedmode, enable_rotations, verbose, stats=nothing, levels=nothing,
-                               report=nothing, prior=nothing)
+                               greed, greedmode, ties=:break, enable_rotations, verbose, stats=nothing,
+                               levels=nothing, report=nothing, prior=nothing)
 
 Search the merges of `seed`, the fully addressable design of `targets`, a level at a time, for rule sets
 whose exact targets are `Exact` or `WithVariants`, see `VariantVerdict`.
@@ -506,8 +509,8 @@ Each level runs in phases:
   otherwise built as rules, canonized and filed, see `IsomorphGroup` and `TargetRecord`.
 - threaded over groups, a mirror pair being one unit: the bounded check, then for a bounded group the
   verdict of each of its records from one enumeration.
-Then greed picks the parents of the next level, see `_select_children` for `greedmode`. The seed is
-evaluated as a level of its own, and always expanded.
+Then greed picks the parents of the next level, see `_select_children` for `greedmode` and `ties`. The
+seed is evaluated as a level of its own, and always expanded.
 
 Every species must have the same number of sites. A `Dict{Symbol,Real}` passed as `stats` is added to with
 each level's counts and times, the seed's level aside, and a vector passed as `levels` gets each level's
@@ -529,10 +532,12 @@ without `prior`, but for the times, `params`, and three more counts: `cached`, t
 `prior`, and `enumerations_run` and `lps_run`, those actually run.
 """
 function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform};
-                                    maxsize, maxpolys, greed, greedmode::Symbol, enable_rotations,
-                                    verbose, stats=nothing, levels=nothing, report=nothing, prior=nothing)
+                                    maxsize, maxpolys, greed, greedmode::Symbol, ties::Symbol=:break,
+                                    enable_rotations, verbose, stats=nothing, levels=nothing, report=nothing,
+                                    prior=nothing)
     greedmode in (:level, :parent, :legacy) ||
         throw(ArgumentError("greedmode must be :level, :parent or :legacy, got :$greedmode"))
+    ties in (:break, :keep) || throw(ArgumentError("ties must be :break or :keep, got :$ties"))
     n = nsites(species(seed, 1))
     all(s -> nsites(s) == n, species(seed)) ||
         throw(ArgumentError("every species must have the same number of sites"))
@@ -555,7 +560,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
             throw(ArgumentError("the prior search ran with caps $pc, larger than this one's"))
         outcomes = _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps=pc)
     end
-    params = (; maxsize, maxpolys, greed, greedmode, enable_rotations, prior=priorparams)
+    params = (; maxsize, maxpolys, greed, greedmode, ties, enable_rotations, prior=priorparams)
     out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
@@ -629,7 +634,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         _prune!(pruned, level)
         _failed!(out.failed, level)
 
-        selected = _select_children(level, children, greed, greedmode)
+        selected = _select_children(level, children, greed, greedmode, ties)
         foreach(k -> level.records[k].kept = true, selected)
         nbefore = length(out.systems)
         _output!(out, level, selected, [p.node for p in parents], symmetries)
@@ -659,8 +664,8 @@ end
 
 """
     create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys,
-                              greed=nothing, greedmode, enable_rotations=true, verbose=false, stats=nothing,
-                              levels=nothing, report=nothing, prior=nothing)
+                              greed=nothing, greedmode, ties=:break, enable_rotations=true, verbose=false,
+                              stats=nothing, levels=nothing, report=nothing, prior=nothing)
 
 Return the output of `_search_designs_target_vmf` from `fully_addressable_designs(targets, particlespecies)`.
 """
@@ -669,6 +674,7 @@ function create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particle
                                    maxpolys::Integer,
                                    greed::Union{Integer,Nothing}=nothing,
                                    greedmode::Symbol,
+                                   ties::Symbol=:break,
                                    enable_rotations::Bool=true,
                                    verbose::Bool=false,
                                    stats=nothing,
@@ -676,8 +682,8 @@ function create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particle
                                    report=nothing,
                                    prior=nothing)
     seed = fully_addressable_designs(targets, particlespecies)
-    return _search_designs_target_vmf(seed, targets; maxsize, maxpolys, greed, greedmode, enable_rotations, verbose,
-                                      stats, levels, report, prior)
+    return _search_designs_target_vmf(seed, targets; maxsize, maxpolys, greed, greedmode, ties, enable_rotations,
+                                      verbose, stats, levels, report, prior)
 end
 
 """
@@ -686,8 +692,9 @@ end
 Return the search for `targets` under the given keywords, see `create_designs_target_vmf`, made from
 `prior`, an earlier search for them with caps no larger, as `expand_output` gives it: the same output as a
 fresh search, but for the times and `params`, at the cost only of what `prior` did not evaluate. Under
-`:parent` greed, raising `greed` or `maxpolys` keeps everything `prior` kept; raising `maxsize` can make
-valid a record that ranks above some `prior` kept, and so displace them.
+`:parent` greed, raising `greed` or `maxpolys`, or going from `ties=:break` to `:keep`, keeps everything
+`prior` kept; raising `maxsize` can make valid a record that ranks above some `prior` kept, and so displace
+them.
 """
 extend_designs_target_vmf(prior, targets, particlespecies::ParticleSpecies; kwargs...) =
     create_designs_target_vmf(targets, particlespecies; prior, kwargs...)
