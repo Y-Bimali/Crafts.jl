@@ -1,7 +1,8 @@
 ### Runs the polyomino searches of lib/classes/polyominoes.jl: every one-sided polyomino of 4 to 8 cells as a
-### single target, and every pair of two distinct ones, by default capped at maxsize 50 and maxpolys 4000,
-### the singles without greed and the pairs with greed 5 under `:parent` greed. The classes run in the order of `CLASSES`:
-### the singles, the pairs of equal sizes, then the others by total size. See `run_class!` for saving,
+### single target, and every pair of two distinct ones, by default capped at maxsize 50 and maxpolys 4000, the
+### singles without greed and the pairs with greed 5 under `:parent` greed. The classes run in the order of
+### `CLASSES`: the singles, the pairs of equal sizes, then the others by total size. The singles of 9 cells
+### run only when named, as `9`. See `run_class!` for saving,
 ### resuming and stopping, and for the `!!!` reports of LP anomalies in the log.
 ###
 ### Run from Crafts.jl:

@@ -50,6 +50,8 @@ julia --project=scripts -t auto scripts/run/polyomino_searches.jl            # e
 julia --project=scripts -t auto scripts/run/polyomino_searches.jl 4 4-5 5-6  # these, in this order
 ```
 
+Every class has polyominoes of 4 to 8 cells; the singles of 9 cells, `9`, run only when named.
+
 `maxsize`, `maxpolys` and `greed` can be set for the run as name=value before the classes, as in
 `maxpolys=8000 4 5 6`, and `procs=N` runs the searches on N Julia processes sharing the threads, each with
 its own garbage collector: with more than about 16 threads, use one process per 16.

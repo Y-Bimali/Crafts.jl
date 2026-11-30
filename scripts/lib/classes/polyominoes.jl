@@ -1,5 +1,7 @@
 ### The polyomino searches: every one-sided polyomino of 4 to 8 cells as a single target, and every pair of
 ### two distinct ones, a class being the singles of one size, `(n,)`, or the pairs of two, `(n1, n2)`.
+### Polyominoes of 9 cells are there too, for classes named on purpose, as the singles `(9,)`, but are left out
+### of `CLASSES`, which a run goes through by default.
 ### The polyominoes of a size are numbered as `one_sided_polyominoes` gives them, a single keyed by its
 ### number and a pair by `(i, j)`, `i < j` for equal sizes. The files are in data/search-trees/polyominoes,
 ### see lib/store.jl for what they hold.
@@ -13,7 +15,9 @@ include("../targets.jl")
 include("../search.jl")
 include("../store.jl")
 
-const POLY_SIZES = 4:8
+const POLY_SIZES = 4:9
+# The sizes of the classes run by default: 9 only when named.
+const CLASS_SIZES = 4:8
 
 polypath(parts...) = datapath("search-trees", "polyominoes", parts...)
 classfile(n::Integer) = polypath("singles-$n.jld2")
@@ -24,9 +28,9 @@ const POLYS = Dict(n => one_sided_polyominoes(n) for n in POLY_SIZES)
 const PARTNERS = Dict(n => chiral_partners(POLYS[n]) for n in POLY_SIZES)
 polyform(n, i) = polyform_from_matrix(POLYS[n][i], UnitSquare)
 
-# The classes, in the order they run: the singles, the pairs of equal sizes, then the others.
-const CLASSES = [[(n,) for n in POLY_SIZES]; [(n, n) for n in POLY_SIZES];
-                 sort!([(a, b) for a in POLY_SIZES for b in POLY_SIZES if a < b]; by=c -> (sum(c), c[1]))]
+# The classes run by default, in the order they run: the singles, the pairs of equal sizes, then the others.
+const CLASSES = [[(n,) for n in CLASS_SIZES]; [(n, n) for n in CLASS_SIZES];
+                 sort!([(a, b) for a in CLASS_SIZES for b in CLASS_SIZES if a < b]; by=c -> (sum(c), c[1]))]
 
 # Every key of a class, in order, and the key of each one's mirror image.
 classkeys(n::Integer) = collect(eachindex(POLYS[n]))
