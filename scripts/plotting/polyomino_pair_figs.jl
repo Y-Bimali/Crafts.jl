@@ -641,6 +641,121 @@ function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb
     return fig
 end
 
+### Figure 3b: distributions of the pair's species given its targets'
+
+# The caps of a class's searches, as "maxpolys 8000, no greed".
+function captext(params)
+    greed = isnothing(params.greed) ? "no greed" : "greed $(params.greed) $(params.greedmode)"
+    return "maxpolys $(params.maxpolys), $greed"
+end
+
+# The classes of `classes` grouped by the caps of their searches, as "singles 4, 5; 4+4: maxpolys 8000, no greed".
+function sourcetext(data, classes)
+    groups = Pair{String,Vector}[]
+    for c in classes
+        cap = captext(data[c].params)
+        i = findfirst(g -> g.first == cap, groups)
+        isnothing(i) ? push!(groups, cap => Any[c]) : push!(groups[i].second, c)
+    end
+    function labels(cs)
+        singles = [c[1] for c in cs if length(c) == 1]
+        pairs = [classlabel(c) for c in cs if length(c) == 2]
+        return join([isempty(singles) ? String[] : ["singles $(join(singles, ", "))"]; pairs], ", ")
+    end
+    return join(("$(labels(cs)): $cap" for (cap, cs) in groups), "; ")
+end
+
+"""
+    figure_pair_densities(data=load_searches(); double=false, palette=:ryb, mincolormap=:batlow,
+                          mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240, panelheight=100, tag="",
+                          filename=…)
+
+The distribution of the final species count of the pairs, `n_spc`, given those of their targets alone,
+`n¹` and `n²`, every pair class at once, in four columns of plots: a plot per value of `n¹ + n²` in columns
+1 and 3, and of `max(n¹, n²)` in columns 2 and 4. In columns 1 and 2, a curve per pair class, colored as
+`palette` in `PAIR_PALETTES` colors them; in columns 3 and 4, a curve per `min(n¹, n²)`, colored on the
+discrete `mincolormap` over its part `mincolorrange`. A curve gives the fraction of its pairs, those of its
+plot and its class or min, ending at each `n_spc`, joined by a Catmull-Rom curve with `smooth`, straight
+lines otherwise; the number of its pairs is in its color under the plot's title. All plots share their
+axes, the dashed line at the plot's own value. The subtitle gives the parameters of the searches of each
+class. Returns the figure.
+"""
+function figure_pair_densities(data=load_searches(); double=false, palette=:ryb, mincolormap=:batlow,
+                               mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240, panelheight=100, tag="",
+                               filename=figspath(OUTDIR..., "pair-densities" * (palette == :ryb ? "" : "_$palette") *
+                                                 "$(doubletag(double))$tag.png"))
+    _theme!()
+    colors = PAIR_PALETTES[palette]
+    cps = [(c, p) for c in WHEEL_ORDER for p in pairpoints(data, c; double)]
+    lo, hi = extrema(p.pair for (_, p) in cps)
+    nmin(p) = min(p.a, p.b)
+    mins = sort!(unique(nmin(p) for (_, p) in cps))
+    grad = cgrad(mincolormap)
+    at(m) = length(mins) == 1 ? sum(mincolorrange) / 2 :
+            mincolorrange[1] + (m - mins[1]) / (mins[end] - mins[1]) * (mincolorrange[2] - mincolorrange[1])
+    mincolors = Dict(m => grad[at(m)] for m in mins)
+
+    # n_spc, and n^i_spc of target i, in rich text.
+    nspc(i=nothing; kw...) = isnothing(i) ? rich("n", subscript("spc"); kw...) : rich("n", subsup("spc", "$i"); kw...)
+    bysum = (f=p -> p.a + p.b, title=v -> rich(nspc(1), " + ", nspc(2), " = $v"), name="sum")
+    bymax = (f=p -> max(p.a, p.b), title=v -> rich("max(", nspc(1), ", ", nspc(2), ") = $v"), name="max")
+    byclass = (f=((c, p),) -> c, keys=WHEEL_ORDER, color=c -> colors[c], name="pair class")
+    bymin = (f=((c, p),) -> nmin(p), keys=mins, color=m -> mincolors[m], name="min")
+    columns = [(bysum, byclass), (bymax, byclass), (bysum, bymin), (bymax, bymin)]
+
+    fig = Figure(backgroundcolor=:white)
+    _heading!(fig, "Final species of each pair, given its targets' alone",
+              rich("Each curve: the fraction of its pairs ending at each final species count of the pair, ", nspc(),
+                   ", where ", nspc("i"), " is that of target i searched alone. Dashed: the plot's own value.\n",
+                   "$(uppercasefirst(counttext(double))). Searches: ",
+                   sourcetext(data, [[(n,) for n in sort!(unique(n for c in PAIR_CLASSES for n in c))]; WHEEL_ORDER]), "."))
+    legend(curve) = ([[MarkerElement(marker=:circle, color=curve.color(k), markersize=9),
+                       LineElement(color=curve.color(k), linewidth=2)] for k in curve.keys],
+                     ["$(curve === byclass ? classlabel(k) : k)  ($(count(cp -> curve.f(cp) == k, cps)))" for k in curve.keys])
+    for (span, curve, title) in ((1:2, byclass, rich("Curves: pair class (pairs)")),
+                                 (3:4, bymin, rich("Curves: min(", nspc(1), ", ", nspc(2), ") (pairs)")))
+        Legend(fig[1, span], legend(curve)..., title; orientation=:horizontal, framevisible=false, titlefont=:bold,
+               titleposition=:left, labelsize=13, nbanks=2, tellwidth=false, halign=:left)
+    end
+
+    for (j, (row, curve)) in enumerate(columns)
+        col = fig[2, j] = GridLayout(; valign=:top)
+        Label(col[1, 1], "a plot per $(row.name), a curve per $(curve.name)"; font=:bold, fontsize=14,
+              halign=:left, tellwidth=false)
+        vals = sort!(unique(row.f(p) for (_, p) in cps))
+        for (r, v) in enumerate(vals)
+            sets = [(k, [p.pair for cp in cps if row.f(cp[2]) == v && curve.f(cp) == k for p in (cp[2],)])
+                    for k in curve.keys]
+            filter!(s -> !isempty(s[2]), sets)
+            ns = Any["pairs "]
+            for (i, (k, s)) in enumerate(sets)
+                i > 1 && push!(ns, "  ")
+                push!(ns, rich(string(length(s)); color=curve.color(k), font=:bold))
+            end
+            a = Axis(col[r + 1, 1]; AXSTYLE..., xgridvisible=true, xgridcolor=GRID, width=panelwidth,
+                     height=panelheight, limits=((lo - 0.5, hi + 0.5), (0, 1.08)), xticks=lo:hi,
+                     yticks=([0, 0.5, 1], ["0", "0.5", "1"]), title=row.title(v), titlesize=14,
+                     subtitle=rich(ns...), subtitlesize=11, subtitlecolor=MUTED,
+                     xlabel=r == length(vals) ? rich(nspc(), " of the pair") : "")
+            lo - 0.5 <= v <= hi + 0.5 && vlines!(a, v; color=MUTED, linestyle=:dash, linewidth=1)
+            for (k, s) in sets
+                counts = _countmap(s)
+                xs = collect(minimum(s):maximum(s))
+                fs = [get(counts, x, 0) / length(s) for x in xs]
+                lx, ly = smooth ? _smoothline(xs, fs) : (xs, fs)
+                lines!(a, lx, ly; color=curve.color(k), linewidth=1.8)
+                scatter!(a, xs, fs; color=curve.color(k), markersize=6, strokecolor=:white, strokewidth=1)
+            end
+        end
+        rowgap!(col, 10)
+    end
+    colgap!(fig.layout, 28)
+    rowgap!(fig.layout, 1, 4)
+    resize_to_layout!(fig)
+    isnothing(filename) || _savefig(filename, fig)
+    return fig
+end
+
 ### Figures 4: tables of the pairs by species count
 
 # The matrices of the polyominoes, by size, numbered as the class files number them. The numbering is that
