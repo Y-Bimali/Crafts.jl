@@ -46,16 +46,18 @@ classlabel(c) = join(c, "+")
 ### Data
 
 """
-    load_searches(classes=[singles; pairs])
+    load_searches(classes=[singles; pairs]; file=classfile)
 
 Return a `Dict` from each class, `(n,)` or `(n1, n2)`, to a named tuple of its file's `stats`, `times`
-and `mirrors`, the keys it searched, `searched`, `final`, the final species count of every key, and
+and `mirrors`, the keys it searched, `searched`, `final`, the final species count of every key,
 `minstructures`, the fewest structures allowed by any system on the lowest level of every key, the
-mirror-linked ones given those of their image.
+mirror-linked ones given those of their image, and `params`, the search parameters of its searches, the
+same for all of a class. `file` gives the path of a class's file, so that classes can come from different
+runs.
 """
-function load_searches(classes=[[(n,) for n in SINGLE_SIZES]; PAIR_CLASSES])
+function load_searches(classes=[[(n,) for n in SINGLE_SIZES]; PAIR_CLASSES]; file=classfile)
     return Dict(map(classes) do c
-        saved = load(classfile(c))
+        saved = load(file(c))
         results, mirrors = saved["results"], saved["mirrors"]
         final = Dict{Any,Int}(k => lowest_species(r) for (k, r) in results)
         minstructures = Dict{Any,Int}(k => _lowest_minstructures(r) for (k, r) in results)
@@ -63,7 +65,7 @@ function load_searches(classes=[[(n,) for n in SINGLE_SIZES]; PAIR_CLASSES])
             final[k], minstructures[k] = final[src], minstructures[src]
         end
         c => (; stats=saved["stats"], times=saved["times"], mirrors, searched=sort!(collect(keys(results))), final,
-              minstructures)
+              minstructures, params=first(values(saved["params"])))
     end)
 end
 
