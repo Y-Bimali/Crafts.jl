@@ -65,44 +65,30 @@ A recheck of every `TooLarge` and `TooManyStructures` record in for all 4+4, 4+5
 Revisit with a budget on the snakes explored, or a hybrid that shortcuts bounded rule sets. The recheck's
 data is kept outside the repository (data/search-trees/isbounded-recheck). In general, finding the right length cap/snake count for a given `maxpolys` is useful in determining when the `isbounded` check transitions from a time-saver to an extra step.
 
-## Empirical notes on greed
+## Greed
 
-Evidence from the polyomino-pair generations:
+The pairs keep, of each parent's valid children, the 5 allowing the fewest structures and every child tied
+with the fifth (`greed=5`, `greedmode=:parent`, `ties=:keep`). Under `:parent` greed, what a parent keeps
+does not depend on the others, so raising `greed` or `maxpolys`, or going from `:break` to `:keep`, keeps a
+superset, and the larger search can extend the smaller (`extend_designs_target_vmf`), running only what it
+did not.
 
-The pairs keep the 5 best valid children of each parent (`greedmode=:parent`), ranked by the number of
-structures they allow, fewest first, and every child tied with the fifth, see below. `:legacy` greed 10, as the search before vertex-merged forms used, grows a level up to tenfold from the one above, and took minutes for a single pair of pentominoes.
+Even so, the kept systems grow 2–2.5× per level: 1, 5, 24, 96, 280, 698, 1668, 3965, 4932 in 6+6 (2, 37)
+at maxpolys 4000, 317 min. `:legacy` greed 10, the search before vertex-merged forms, grew up to tenfold
+per level.
 
-Even under `:parent` greed, the number of kept systems grows 2 to 2.5 times per level: 1, 5, 24, 96, 280,
-698, 1668, 3965 and 4932 in 6+6 (2, 37), which took 317 minutes, mostly enumerating. Larger targets will
-need a cap per level as well. Every search was capped at `maxsize` 50 particles and `maxpolys` 4000 structures.
+Ties at the cut are common: 12% (6+6) to 34% (4+4) of parents with more than 5 valid children. The rules
+tried:
 
-With `ties=:break`, ties on the number of structures are broken by the number of bonds, fewest first, then by a key of the
-rules, the smaller of the `canonical_id`s of their canonical graph and of its mirror image's; children
-still tied with the fifth are all kept. None of the three depends on how the seed's species are numbered,
-nor changes under mirroring, so neither does which children are kept, and the children still tied are the
-same rules up to relabeling or mirroring, which no such rank could order. The key is a hash, so which of
-two tied children it prefers is arbitrary but fixed by the pinned NautyGraphs.
+| Ties | Rule | Problem |
+|---|---|---|
+| by creation (until d91754e) | order the children were made in | depends on how species are numbered, so a mirror image could keep different children |
+| `:break` | fewest bonds, then a canonical-graph hash | invariant, but the hash picks arbitrarily; did worse than creation order in (3, 7) and (37, 39) of 1,490 5-6 and 6-6 searches |
+| `:keep` (default) | keep every tied child | none; 1.46× (5-6) and 1.50× (6-6) the systems of `:break` |
 
-Before, ties were broken by the order children were made in, which depends on how the seed's species are
-numbered, so a target's mirror image could keep different children (5 of the 57 kept at 5 species in pairs
-4-4 (2, 6)). In the saved searches, 12% (6+6) to 34% (4+4) of the parents with more than 5 valid children
-had a tie at the fifth, usually one child more. Keeping every tied child instead kept 1.36 to 1.44 times as
-many systems in pairs 4-4, 4-5 and 5-5, at 1.24 to 1.39 times the time, as the extra children compound
-over the levels. In those ties, the bonds differed only 2% to 5% of the time, always by one, and decided
-the cut in most of those; the key decided all but 2 (4-4), 26 (4-5) and 36 (5-5). Breaking ties this way
-kept 1.05 to 1.08 times as many systems as breaking them by creation, with 1.03 to 1.05 times the
-enumerations.
-
-Keeping every tied child, `ties=:keep`, is now the default, for lack of a tie-break that can be defended;
-`ties=:break` breaks ties as above. Under `:parent` greed `:keep` keeps a superset of what `:break` keeps at
-every level, since each parent's children do not depend on the other parents, so a `:keep` search can
-extend a `:break` one and run only what that one did not. On pairs 4-4 and 4-5 at maxpolys 4000, extending
-gave the same output as a fresh `:keep` search, running 18% (4-4) and 25% (4-5) of the enumerations the
-fresh one ran. With greed 5 at maxpolys 8000, extending the 5-6 and 6-6 searches to `:keep` kept 1.46 and
-1.50 times the systems, running a third of the enumerations a fresh search would. It never did worse than
-`:break`, found one species fewer in 5 of the 1,490 searches, 5-6 (2, 56), (3, 7), (13, 41) and 6-6
-(31, 41), (37, 39), and fewer structures at the same species in 31 more. In (3, 7) and (37, 39), where
-`:break` had done worse than breaking ties by creation, it recovers that result exactly.
+At greed 5 and maxpolys 8000, `:keep` never did worse than `:break`. It found one species fewer in 5 of
+1,490 searches, including (3, 7) and (37, 39), which recover the creation-order result, and fewer
+structures in 31 more. Extending from `:break` ran a third of a fresh search's enumerations.
 
 ## Mirror images are searched once (for polyomino pairs)
 
