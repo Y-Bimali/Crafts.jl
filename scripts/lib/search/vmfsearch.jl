@@ -392,7 +392,7 @@ end
 Return the positions of the records greed keeps, in the order they make up the next level's parents,
 `children[p]` being the records parent `p` generated, in order. Records are ranked by the number of
 structures their rules allow, fewest first, and, with `ties` `:break`, then by their number of bonds, fewest
-first, then by their group's `key`; with `ties` `:keep`, by the number of structures alone.
+first, then by their group's `key`; with `ties` `:keep`, the default, by the number of structures alone.
 
 - `:level` keeps the `greed` best valid records of the whole level, and every other one tied with the last
   on the rank.
@@ -481,7 +481,7 @@ end
 
 """
     _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform}; maxsize, maxpolys,
-                               greed, greedmode, ties=:break, enable_rotations, verbose, stats=nothing,
+                               greed, greedmode, ties=:keep, enable_rotations, verbose, stats=nothing,
                                levels=nothing, report=nothing, prior=nothing)
 
 Search the merges of `seed`, the fully addressable design of `targets`, a level at a time, for rule sets
@@ -532,7 +532,7 @@ without `prior`, but for the times, `params`, and three more counts: `cached`, t
 `prior`, and `enumerations_run` and `lps_run`, those actually run.
 """
 function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform};
-                                    maxsize, maxpolys, greed, greedmode::Symbol, ties::Symbol=:break,
+                                    maxsize, maxpolys, greed, greedmode::Symbol, ties::Symbol=:keep,
                                     enable_rotations, verbose, stats=nothing, levels=nothing, report=nothing,
                                     prior=nothing)
     greedmode in (:level, :parent, :legacy) ||
@@ -664,7 +664,7 @@ end
 
 """
     create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys,
-                              greed=nothing, greedmode, ties=:break, enable_rotations=true, verbose=false,
+                              greed=nothing, greedmode, ties=:keep, enable_rotations=true, verbose=false,
                               stats=nothing, levels=nothing, report=nothing, prior=nothing)
 
 Return the output of `_search_designs_target_vmf` from `fully_addressable_designs(targets, particlespecies)`.
@@ -674,7 +674,7 @@ function create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particle
                                    maxpolys::Integer,
                                    greed::Union{Integer,Nothing}=nothing,
                                    greedmode::Symbol,
-                                   ties::Symbol=:break,
+                                   ties::Symbol=:keep,
                                    enable_rotations::Bool=true,
                                    verbose::Bool=false,
                                    stats=nothing,

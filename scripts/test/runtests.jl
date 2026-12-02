@@ -2,6 +2,7 @@
 ### - every search of the fixture, run again, gives the same compact output and counts,
 ### - a compact output expands and compacts back to itself,
 ### - extending a search with a larger greed gives what a fresh search with it does, reusing its outcomes,
+###   and so does extending one between the tie rules, both ways,
 ### - a mirror image's search, carried over from its image's, is what a fresh search of it finds,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
@@ -31,6 +32,26 @@ const NOTIME = k -> !startswith(string(k), "time_")
         ext = extend_designs_target_vmf(prior, targets, UnitSquare; bigger..., stats=st)
         @test isequal(compact_output(ext), compact_output(create_designs_target_vmf(targets, UnitSquare; bigger...)))
         @test st[:cached] > 0 && st[:enumerations_run] < st[:enumerations]
+    end
+
+    # Between the tie rules, both ways: `:keep` from `:break` runs only what that did not, and `:break` from
+    # `:keep` runs only the few records `:keep` pruned unevaluated, below an undesignable record `:break`
+    # does not have (7 of 753 in (2, 6)).
+    @testset "ties of $key" for key in [(1, 2), (2, 6)]
+        class, targets = (4, 4), classtargets(4, 4, key)
+        ps = FIXTURE["params"][(class, key)]
+        kept = FIXTURE["results"][(class, key)]
+        broken = create_designs_target_vmf(targets, UnitSquare; ps..., ties=:break)
+        st = Dict{Symbol,Real}()
+        prior = expand_output(compact_output(broken), targets; params=(; ps..., ties=:break))
+        ext = extend_designs_target_vmf(prior, targets, UnitSquare; ps..., stats=st)
+        @test isequal(compact_output(ext), kept)
+        @test st[:cached] > 0 && st[:enumerations_run] < st[:enumerations]
+        st = Dict{Symbol,Real}()
+        rebuilt = extend_designs_target_vmf(expand_output(kept, targets; params=ps), targets, UnitSquare; ps...,
+                                            ties=:break, stats=st)
+        @test isequal(compact_output(rebuilt), compact_output(broken))
+        @test st[:enumerations_run] < st[:enumerations] / 20
     end
 
     # The search of a mirror image, carried over from its image's: every system the mirror image of the
