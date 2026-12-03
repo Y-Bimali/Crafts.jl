@@ -158,7 +158,7 @@ function stored_failed(c; vmfs=nothing)
     lpoutcomes = Int8[h ? 0 : -1 for h in _haslpoutcome.(reasons)]
     lpoutcomes[c.failedlpanomalies] .= 1
     bounded = _hasnstructures.(reasons)
-    return (; vmfs=something(vmfs, stored_forms(c).failed), reasons=FailReason.(reasons),
+    return (; vmfs=isnothing(vmfs) ? stored_forms(c).failed : vmfs, reasons=FailReason.(reasons),
             nstructures=Int.(_unsparse(c.failednstructures, bounded, 0)),
             maxsizes=hasproperty(c, :failedmaxsizes) ? Int.(_unsparse(c.failedmaxsizes, bounded, 0)) : zeros(Int, length(reasons)),
             lpoutcomes)
@@ -218,6 +218,126 @@ function expand_output(c, targets; params=nothing)
            failed=stored_failed(c; vmfs=forms.failed))
     isnothing(params) || (out = (; out..., params))
     return out
+end
+
+# A form as a column of integers, one per species in the order its vertices hold them: the species, its
+# rotation times 64, and 1024 if it is the first of its vertex. And back.
+function _packform(v::VertexMergedForm)
+    col = UInt16[]
+    for vx in v.vertices, (t, e) in enumerate(vx)
+        push!(col, UInt16(e.species - 1) | UInt16(e.rotation) << 6 | (t == 1 ? 0x0400 : 0x0000))
+    end
+    return col
+end
+function _unpackform(col, n)
+    vertices = Vector{Vector{Crafts.SpeciesAtRotation}}()
+    for x in col
+        x & 0x0400 != 0 && push!(vertices, Crafts.SpeciesAtRotation[])
+        push!(last(vertices), Crafts.SpeciesAtRotation((Int(x & 0x3f) + 1, Int(x >> 6 & 0x0f))))
+    end
+    return VertexMergedForm(vertices, n)
+end
+
+"""
+    compact_warmstart(ws)
+
+Return `ws`, the output of `warmstart_designs_target_vmf`, in a compact form for storage, as `compact_output`
+does a search's, but for its starting systems, which have no parent to be made from by a merge:
+- `nspecies`: the number of species of the targets, 0 if `ws` has no system,
+- `startforms`: the first form of each starting system, a column each, see `_packform`,
+- `start`, `floor`, `witness`: as in `ws`, `start` a column per starting system, `witness` 0 for none,
+- `merges`, `edges`, `expanded`, `nvariants`, `nstructures`, `maxsizes`: as `compact_output` has them, the
+  merge of a starting system 0,
+- `lpanomalies`: the systems whose LP was an anomaly, every other having ended `OPTIMAL` but the starting
+  systems, derived with none,
+- the failed records, as `compact_output` has them.
+`expand_warmstart` gives the output back. The `params` are saved apart.
+"""
+function compact_warmstart(ws)
+    nstart = length(ws.start)
+    firsts = first.(ws.vmfs)
+    # No system at all when the starting level's cap left out every choice: 0 species stored.
+    n, N = isempty(firsts) ? (0, 0) : (first(firsts).nsites, sum(length, first(firsts).vertices))
+    N <= 64 && n <= 16 || throw(ArgumentError("merges are packed for at most 64 species of 16 sites"))
+    edges = reshape(Int32[x for e in Graphs.edges(ws.network) for x in (Graphs.src(e), Graphs.dst(e))], 2, :)
+    parents = _firstparents((; expanded=ws.expanded, edges))
+    all(==(0), parents[1:nstart]) && all(>(0), parents[nstart+1:end]) ||
+        error("the starting systems are not the first $nstart, those without a parent")
+    # A system's first form from its first parent's: `_firstmaker` among that parent alone, since a parent
+    # need not be the expanded system of lowest node that one merge makes the form from, a merge it did not
+    # try being one `merges=:cross` skips.
+    merges = zeros(UInt16, length(firsts))
+    for v in nstart+1:length(firsts)
+        p = parents[v]
+        q, merges[v] = _firstmaker(firsts[v], Dict(firsts[p] => p))
+        q == p || error("system $v: its form is not made from its first parent $p's by a merge")
+    end
+    all(_verdict.(ws.nvariants) .=== ws.verdicts) || error("a verdict does not follow from its number of variants")
+    lp = ws.lpoutcomes
+    all(==(-1), lp[1:nstart]) && all(x -> x in (0, 1), lp[nstart+1:end]) ||
+        error("LP outcomes other than -1 for the starting systems and 0 or 1 for the others")
+    startforms = reduce(hcat, _packform.(firsts[1:nstart]); init=Matrix{UInt16}(undef, N, 0))
+    start = Int16.(reduce(hcat, ws.start; init=Matrix{Int}(undef, length(ws.params.warmstart.parts), 0)))
+    c = (; nspecies=Int8(N), startforms, start, floor=Int8(ws.floor), witness=Int32(something(ws.witness, 0)),
+         merges, edges, expanded=BitVector(ws.expanded), nstructures=_narrow(ws.nstructures),
+         nvariants=Int16.(ws.nvariants), lpanomalies=Int32.(findall(==(1), lp)))
+    any(>(0), ws.maxsizes) && (c = (; c..., maxsizes=_narrowsize(ws.maxsizes)))
+    # The failed records as `compact_output` stores them: none is of the starting level, so each is made by
+    # a merge from an expanded system, any that does making its form.
+    byform = Dict{Int,Dict{VertexMergedForm,Int}}()
+    for (v, x) in enumerate(firsts)
+        ws.expanded[v] && (get!(Dict{VertexMergedForm,Int}, byform, length(x.vertices))[x] = v)
+    end
+    f = ws.failed
+    made = [_firstmaker(x, get(byform, length(x.vertices) + 1, Dict{VertexMergedForm,Int}())) for x in f.vmfs]
+    any(m -> first(m) == 0, made) && error("a failed record's form is made by no expanded system's")
+    reasons = Int8.(Integer.(f.reasons))
+    haslp = _haslpoutcome.(reasons)
+    all(i -> haslp[i] ? f.lpoutcomes[i] in (0, 1) : f.lpoutcomes[i] == -1, eachindex(haslp)) ||
+        error("a failed record's LP outcome does not fit its reason")
+    c = (; c..., failedparents=Int32.(first.(made)), failedmerges=last.(made), failedreasons=reasons,
+         failednstructures=_narrow(_sparse(f.nstructures, _hasnstructures.(reasons), 0)),
+         failedlpanomalies=Int32.(findall(==(1), f.lpoutcomes)))
+    any(>(0), f.maxsizes) &&
+        (c = (; c..., failedmaxsizes=_narrowsize(_sparse(f.maxsizes, _hasnstructures.(reasons), 0))))
+    return c
+end
+
+"""
+    expand_warmstart(c, targets; params=nothing)
+
+Return the output of `warmstart_designs_target_vmf` from `c`, its `compact_warmstart`, the search having
+been for `targets`, with `params`, if given, as `expand_output` does a search's. It can be the `prior` of a
+full search of `targets`.
+"""
+function expand_warmstart(c, targets; params=nothing)
+    seed = fully_addressable_designs(targets, UnitSquare)
+    c.nspecies in (0, nspecies(seed)) || throw(ArgumentError("$(c.nspecies) species stored, the targets have $(nspecies(seed))"))
+    n = nsites(UnitSquare)
+    symmetries = target_symmetries(seed, fully_addressable_layouts(targets))
+    nstart = size(c.startforms, 2)
+    firsts = Vector{VertexMergedForm}(undef, length(c.merges))
+    for (v, p) in enumerate(_firstparents(c))
+        if v <= nstart
+            firsts[v] = _unpackform(view(c.startforms, :, v), n)
+        else
+            0 < p < v || error("system $v has first parent $p")
+            firsts[v] = merge_vertices(firsts[p], _unpackmerge(c.merges[v])...)
+        end
+    end
+    failedforms = [merge_vertices(firsts[p], _unpackmerge(m)...) for (p, m) in zip(c.failedparents, c.failedmerges)]
+    network = SimpleDiGraph(length(firsts))
+    foreach(e -> add_edge!(network, e[1], e[2]), eachcol(c.edges))
+    lp = [Int8(v <= nstart ? -1 : 0) for v in eachindex(firsts)]
+    lp[c.lpanomalies] .= 1
+    out = (; systems=[rules_from_vmf(seed, v) for v in firsts], network, vmfs=[orbit(v, symmetries) for v in firsts],
+           verdicts=stored_verdicts(c), nstructures=Int.(c.nstructures), expanded=Vector{Bool}(c.expanded),
+           nvariants=Int.(c.nvariants), lpoutcomes=lp,
+           maxsizes=hasproperty(c, :maxsizes) ? Int.(c.maxsizes) : zeros(Int, length(firsts)),
+           failed=stored_failed(c; vmfs=failedforms))
+    isnothing(params) || (out = (; out..., params))
+    return (; out..., start=[Int.(x) for x in eachcol(c.start)], floor=Int(c.floor),
+            witness=c.witness == 0 ? nothing : Int(c.witness))
 end
 
 """

@@ -332,17 +332,33 @@ function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, la
     return nenum, nlp, nfree, tenum, thull, nbad, true
 end
 
-# Evaluate every group of the level, a mirror pair as one unit, threaded. Returns the summed counts and
-# times, and, as `run`, the counts of the enumerations and LPs of the units actually evaluated, which fall
-# short of the others for outcomes taken from a prior search. The times are summed over the units, so over
-# the threads that ran them: thread time, which can exceed the wall time of the evaluation, the share of
-# each the part to compare.
-function _evaluate_level!(level::SearchLevel; kwargs...)
-    units = [(i, g.mirror) for (i, g) in enumerate(level.groups) if g.mirror == 0 || i < g.mirror]
+# The units of the groups `gs` of the level, a mirror pair as one unit, smaller position first.
+_units(level::SearchLevel, gs) =
+    unique!([(m = level.groups[i].mirror; m == 0 ? (i, 0) : (min(i, m), max(i, m))) for i in gs])
+
+# Evaluate every group of the level, or the `units` given, a mirror pair as one unit, threaded. Returns the
+# summed counts and times, and, as `run`, the counts of the enumerations and LPs of the units actually
+# evaluated, which fall short of the others for outcomes taken from a prior search. The times are summed over
+# the units, so over the threads that ran them: thread time, which can exceed the wall time of the
+# evaluation, the share of each the part to compare.
+#
+# `stop`, if given, ends the evaluation early: a named tuple of `found`, a `Threads.Atomic{Bool}`, and
+# `iswitness(level, k)`, true of a record `k` that ends it. Once a unit holds such a record, the units not
+# yet begun are skipped, their groups left `Unevaluated`.
+function _evaluate_level!(level::SearchLevel; units=nothing, stop=nothing, kwargs...)
+    units = something(units, _units(level, eachindex(level.groups)))
     results = Vector{Tuple{Int,Int,Int,Float64,Float64,Int,Bool}}(undef, length(units))
     # :greedy hands out one unit at a time, so the slow ones do not pile up on one thread.
     @threads :greedy for u in eachindex(units)
+        if !isnothing(stop) && stop.found[]
+            results[u] = (0, 0, 0, 0.0, 0.0, 0, false)
+            continue
+        end
         results[u] = _evaluate_unit!(level, units[u]...; kwargs...)
+        isnothing(stop) && continue
+        if any(stop.iswitness(level, k) for g in units[u] if g != 0 for k in level.groups[g].records)
+            stop.found[] = true
+        end
     end
     total(k) = sum(r -> r[k], results; init=zero(fieldtype(eltype(results), k)))
     ran(k) = sum(r -> last(r) ? r[k] : 0, results; init=0)
@@ -371,10 +387,11 @@ function _failreason(level::SearchLevel, k)
     return level.records[k].lp == -1 ? FailFreeFail : FailUndesignable
 end
 
-# Append to `failed`, the output's, every record of the level that is not valid, in order.
+# Append to `failed`, the output's, every record of the level that is not valid, in order, but for those of
+# groups left `Unevaluated` by a stopped evaluation, see `_evaluate_level!`.
 function _failed!(failed, level::SearchLevel)
     for (k, r) in enumerate(level.records)
-        _isvalid(level, k) && continue
+        (_isvalid(level, k) || _status(level, k) == Unevaluated) && continue
         push!(failed.vmfs, r.vmf)
         push!(failed.reasons, _failreason(level, k))
         push!(failed.nstructures, _nstructures(level, k))
@@ -593,6 +610,31 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
     parents = [seedrecord]
     verbose && println("seed: $(_status(level, 1)), $(seedrecord.verdict), |G| = $(length(symmetries))")
 
+    ctx = (; R, G, n, symmetries, enable_rotations, pruned, file!, evalkw, prior, greed, greedmode, ties, stats,
+           levels, verbose)
+    _run_levels!(out, parents, ctx)
+
+    verbose && println("\nGeneration complete: $(length(out.systems)) systems, $(count(out.expanded)) expanded.")
+    return out
+end
+
+"""
+    _run_levels!(out, parents, ctx; allow=nothing, stop=nothing)
+
+Run the levels of a search below `parents`, the records kept on the level above, appending to `out`, as
+`_search_designs_target_vmf` describes. `ctx` holds what that function sets up: `R`, `G`, `n`, `symmetries`,
+`enable_rotations`, `pruned`, `file!`, `evalkw`, `prior`, `greed`, `greedmode`, `ties`, `stats`, `levels` and
+`verbose`.
+
+`allow(vmf, i, j)`, if given, says whether vertices `i` and `j` of the form `vmf` may be merged; merges it
+refuses are not made, nor counted. `stop`, if given, ends the search early, as `_evaluate_level!` describes:
+the level on which a record ends it is output with its evaluated records only, and no level follows.
+Returns the level the search ended on, or `nothing` if no level was made.
+"""
+function _run_levels!(out, parents, ctx; allow=nothing, stop=nothing)
+    (; R, G, n, symmetries, enable_rotations, pruned, file!, evalkw, prior, greed, greedmode, ties, stats, levels,
+       verbose) = ctx
+    level = nothing
     while !isempty(parents)
         nchildspecies = length(first(parents).vmf.vertices) - 1
         level = SearchLevel{R,G}()
@@ -604,6 +646,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
                                                  (push!(r.parents, p); push!(children[p], k)))
         counts[:time_merging] = @elapsed for (p, parent) in enumerate(parents)
             for (i, j, Δψ) in _merges(length(parent.vmf.vertices), n; enable_rotations)
+                isnothing(allow) || allow(parent.vmf, i, j) || continue
                 child = merge_vertices(parent.vmf, i, j, Δψ)
                 count!(:merges)
                 images = [apply_symmetry(g, child) for g in symmetries]
@@ -628,7 +671,7 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         end
         isempty(level.records) && break
 
-        counts[:time_evaluating] = @elapsed evaluated, ran = _evaluate_level!(level; evalkw...)
+        counts[:time_evaluating] = @elapsed evaluated, ran = _evaluate_level!(level; stop, evalkw...)
         foreach(((key, x),) -> count!(key, x), pairs(evaluated))
         isnothing(prior) || foreach(((key, x),) -> count!(key, x), pairs(ran))
         _prune!(pruned, level)
@@ -656,10 +699,9 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
             summary = ("$k = $(v isa AbstractFloat ? round(v; digits=2) : v)" for (k, v) in sort!(collect(counts); by=first))
             println("$nchildspecies species: ", join(summary, ", "))
         end
+        !isnothing(stop) && stop.found[] && break
     end
-
-    verbose && println("\nGeneration complete: $(length(out.systems)) systems, $(count(out.expanded)) expanded.")
-    return out
+    return level
 end
 
 """

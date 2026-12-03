@@ -10,3 +10,4 @@ using Crafts: VertexMergedForm, VertexAtRotation, merge_vertices, placements, is
 include("search/enumeration.jl")
 include("search/forms.jl")
 include("search/vmfsearch.jl")
+include("search/warmstart.jl")

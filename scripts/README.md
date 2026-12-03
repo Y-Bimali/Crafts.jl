@@ -28,6 +28,7 @@ lib/
   search/enumeration.jl   bounded check, structure enumeration, designable hull LP
   search/forms.jl         seed, target layouts, implied structures, target symmetries
   search/vmfsearch.jl     the search: verdicts, records, pruning, greed, extending a prior search
+  search/warmstart.jl     the warm-started search, from searches for a partition of the targets
   store.jl              compact storage of a search's output, and class files of searches
   runclasses.jl         running a family's classes of searches: threads, saving, resuming, stopping
   classes/polyominoes.jl  the polyomino family: targets, keys, files; loads all of the above
