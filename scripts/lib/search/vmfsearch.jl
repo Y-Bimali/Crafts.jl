@@ -343,19 +343,23 @@ _units(level::SearchLevel, gs) =
 # evaluation, the share of each the part to compare.
 #
 # `stop`, if given, ends the evaluation early: a named tuple of `found`, a `Threads.Atomic{Bool}`, and
-# `iswitness(level, k)`, true of a record `k` that ends it. Once a unit holds such a record, the units not
-# yet begun are skipped, their groups left `Unevaluated`.
+# `iswitness(level, k)`, true of a record `k` that ends it, and optionally `spent`, a `Threads.Atomic{Int}`
+# each unit adds the enumerations it ran to, `budget`, and `cut`, a `Threads.Atomic{Bool}`. Once a unit
+# holds such a record, or `spent` has reached `budget`, the units not yet begun are skipped, their groups
+# left `Unevaluated`; those already begun finish. `cut` is set when the budget skips a unit.
 function _evaluate_level!(level::SearchLevel; units=nothing, stop=nothing, kwargs...)
     units = something(units, _units(level, eachindex(level.groups)))
     results = Vector{Tuple{Int,Int,Int,Float64,Float64,Int,Bool}}(undef, length(units))
     # :greedy hands out one unit at a time, so the slow ones do not pile up on one thread.
     @threads :greedy for u in eachindex(units)
-        if !isnothing(stop) && stop.found[]
+        if !isnothing(stop) && _stopped(stop)
+            stop.found[] || (stop.cut[] = true)
             results[u] = (0, 0, 0, 0.0, 0.0, 0, false)
             continue
         end
         results[u] = _evaluate_unit!(level, units[u]...; kwargs...)
         isnothing(stop) && continue
+        hasproperty(stop, :spent) && last(results[u]) && Threads.atomic_add!(stop.spent, first(results[u]))
         if any(stop.iswitness(level, k) for g in units[u] if g != 0 for k in level.groups[g].records)
             stop.found[] = true
         end
@@ -366,6 +370,9 @@ function _evaluate_level!(level::SearchLevel; units=nothing, stop=nothing, kwarg
               time_enumerating=total(4), time_hull=total(5), lpanomalies=total(6))
     return counts, (enumerations_run=ran(1), lps_run=ran(2))
 end
+
+# Whether `stop`, see `_evaluate_level!`, has ended the search: a witness found, or the budget spent.
+_stopped(stop) = stop.found[] || (hasproperty(stop, :spent) && stop.spent[] >= stop.budget)
 
 # Add to `pruned` one form of each record rejected for a reason its merges inherit. One form is enough:
 # a form descends from some form of the orbit exactly when one of its own images descends from that one.
@@ -474,9 +481,12 @@ end
 # it: every outcome that holds under the caps `maxsize` and `maxpolys` given the prior's, `priorcaps`. The
 # enumeration stops only at the caps, so a `Bounded` or `Unbounded` outcome holds under any larger caps, a
 # `TooLarge` one under the same `maxsize`, and a `TooManyStructures` one under the same `maxpolys`.
+# A valid system with no LP outcome, a warm start's starting system, derived rather than evaluated, is
+# left to be evaluated, so that the search's output is a fresh search's.
 function _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps)
     outcomes = Dict{VertexMergedForm,NamedTuple}()
     for c in eachindex(prior.vmfs)
+        prior.lpoutcomes[c] == -1 && continue
         outcomes[torep(first(prior.vmfs[c]))] = (status=Bounded, verdict=prior.verdicts[c],
             nstructures=prior.nstructures[c], maxsize=prior.maxsizes[c], nvariants=prior.nvariants[c],
             lp=prior.lpoutcomes[c])
@@ -699,7 +709,10 @@ function _run_levels!(out, parents, ctx; allow=nothing, stop=nothing)
             summary = ("$k = $(v isa AbstractFloat ? round(v; digits=2) : v)" for (k, v) in sort!(collect(counts); by=first))
             println("$nchildspecies species: ", join(summary, ", "))
         end
-        !isnothing(stop) && stop.found[] && break
+        if !isnothing(stop) && _stopped(stop)
+            stop.found[] || isempty(parents) || (stop.cut[] = true)
+            break
+        end
     end
     return level
 end

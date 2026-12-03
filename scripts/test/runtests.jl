@@ -4,6 +4,8 @@
 ### - extending a search with a larger greed gives what a fresh search with it does, reusing its outcomes,
 ###   and so does extending one between the tie rules, both ways,
 ### - a mirror image's search, carried over from its image's, is what a fresh search of it finds,
+### - a warm start, whole or cut short by a budget, decodes back to itself, and extending from it gives the
+###   fresh search,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
@@ -68,6 +70,33 @@ const NOTIME = k -> !startswith(string(k), "time_")
         graphs(o, which) = Set(first(Crafts._canonicalforms(r)) for (r, e) in zip(o.systems, o.expanded) if which(e))
         @test graphs(carried, _ -> true) == graphs(fresh, _ -> true)
         @test graphs(carried, identity) == graphs(fresh, identity)
+    end
+
+    # A warm start from the singles' searches: its compact form decodes back to it, and a full search
+    # extended from it is the fresh one, whole or cut short by a budget, which stops it within the
+    # enumerations already under way.
+    @testset "warm start $key" for key in [(1, 3), (2, 6)]
+        class, targets = (4, 4), classtargets(4, 4, key)
+        ps = FIXTURE["params"][(class, key)]
+        part(i) = (targets=[i], out=expand_output(FIXTURE["results"][((4,), key[i])], classtargets(4, key[i]);
+                                                  params=FIXTURE["params"][((4,), key[i])]))
+        parts = [part(1), part(2)]
+        roundtrip(ws) = isequal(compact_warmstart(expand_warmstart(compact_warmstart(ws), targets; params=ws.params)),
+                                compact_warmstart(ws))
+        st = Dict{Symbol,Real}()
+        whole = warmstart_designs_target_vmf(targets, parts, UnitSquare; ps..., witness=false, stats=st)
+        @test !whole.cutoff && roundtrip(whole)
+        @test isequal(compact_output(extend_designs_target_vmf(whole, targets, UnitSquare; ps...)), FIXTURE["results"][(class, key)])
+        for order in (:breadth, :best)
+            sb = Dict{Symbol,Real}()
+            cut = warmstart_designs_target_vmf(targets, parts, UnitSquare; ps..., order, budget=0, stats=sb)
+            @test cut.cutoff && get(sb, :enumerations, 0) == 0 && isnothing(cut.witness) && roundtrip(cut)
+            @test isequal(compact_output(extend_designs_target_vmf(cut, targets, UnitSquare; ps...)), FIXTURE["results"][(class, key)])
+        end
+        sb = Dict{Symbol,Real}()
+        half = warmstart_designs_target_vmf(targets, parts, UnitSquare; ps..., witness=false, budget=st[:enumerations] ÷ 2, stats=sb)
+        @test st[:enumerations] ÷ 2 <= sb[:enumerations] <= st[:enumerations] && roundtrip(half)
+        @test isequal(compact_output(extend_designs_target_vmf(half, targets, UnitSquare; ps...)), FIXTURE["results"][(class, key)])
     end
 
     @testset "worker processes" begin

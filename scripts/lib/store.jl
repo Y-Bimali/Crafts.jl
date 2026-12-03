@@ -245,7 +245,8 @@ Return `ws`, the output of `warmstart_designs_target_vmf`, in a compact form for
 does a search's, but for its starting systems, which have no parent to be made from by a merge:
 - `nspecies`: the number of species of the targets, 0 if `ws` has no system,
 - `startforms`: the first form of each starting system, a column each, see `_packform`,
-- `start`, `floor`, `witness`: as in `ws`, `start` a column per starting system, `witness` 0 for none,
+- `start`, `floor`, `witness`, `cutoff`: as in `ws`, `start` a column per starting system, `witness` 0 for
+  none,
 - `merges`, `edges`, `expanded`, `nvariants`, `nstructures`, `maxsizes`: as `compact_output` has them, the
   merge of a starting system 0,
 - `lpanomalies`: the systems whose LP was an anomaly, every other having ended `OPTIMAL` but the starting
@@ -279,6 +280,7 @@ function compact_warmstart(ws)
     startforms = reduce(hcat, _packform.(firsts[1:nstart]); init=Matrix{UInt16}(undef, N, 0))
     start = Int16.(reduce(hcat, ws.start; init=Matrix{Int}(undef, length(ws.params.warmstart.parts), 0)))
     c = (; nspecies=Int8(N), startforms, start, floor=Int8(ws.floor), witness=Int32(something(ws.witness, 0)),
+         cutoff=ws.cutoff,
          merges, edges, expanded=BitVector(ws.expanded), nstructures=_narrow(ws.nstructures),
          nvariants=Int16.(ws.nvariants), lpanomalies=Int32.(findall(==(1), lp)))
     any(>(0), ws.maxsizes) && (c = (; c..., maxsizes=_narrowsize(ws.maxsizes)))
@@ -337,7 +339,7 @@ function expand_warmstart(c, targets; params=nothing)
            failed=stored_failed(c; vmfs=failedforms))
     isnothing(params) || (out = (; out..., params))
     return (; out..., start=[Int.(x) for x in eachcol(c.start)], floor=Int(c.floor),
-            witness=c.witness == 0 ? nothing : Int(c.witness))
+            witness=c.witness == 0 ? nothing : Int(c.witness), cutoff=hasproperty(c, :cutoff) && c.cutoff)
 end
 
 """

@@ -67,7 +67,7 @@ enumerations (3 pairs).
 The largest best-first hit took 27 (4-4), 64 (4-5), 199 (4-6), 263 (5-5), 352 (5-6), 372 (6-6) enumerations,
 the largest miss 84 (4-4), 665 (4-5), 48 (4-6), 879 (5-5), 2261 (5-6), 7482 (6-6). A budget of 500
 enumerations loses no hit in any class, and brings 6-6 to 16%. Counted in enumerations rather than seconds,
-the budget does not depend on the machine.
+the budget does not depend on the machine. `budget=N` sets it.
 
 ## Why a miss is slow: 6-6 (6, 42)
 

@@ -124,9 +124,9 @@ found a witness in exactly the same pairs, at 1.05-1.17× the time from 4-5 up (
 target sets the fewest species can lie below the floor). Every witness had the full search's fewest species,
 and trying the warm start first, with the full search only where it misses, settles a whole class in 4-66% of
 the full search's time best-first, 48-229% breadth-first. A miss is slow, the warm start lacking the rejected
-forms the full search prunes with (as diagnosed on 6-6 (6, 42)), so best-first wants a budget, counted in
-enumerations so as not to depend on the machine: 500 lost no hit, and brings 6-6 to 16%. Not implemented yet.
-Evidence in `decisions/warmstart/README.md`; the scripts, data and outputs at the tag `warmstart-bench`.
+forms the full search prunes with (as diagnosed on 6-6 (6, 42)), so best-first takes one, `budget=N`, counted
+in enumerations so as not to depend on the machine: 500 lost no hit, and brings 6-6 to 16%. Evidence in
+`decisions/warmstart/README.md`; the scripts, data and outputs at the tag `warmstart-bench`.
 
 The warm start was motivated by the slowest full searches ending at their floor disproportionately often: over
 every saved pair search of 4-5 to 6-6, 89-100% of each class's slowest 10% did, against 18-57% of its fastest

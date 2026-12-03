@@ -124,8 +124,8 @@ end
 """
     warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts, particlespecies; maxsize, maxpolys,
                                  greed=nothing, greedmode, ties=:keep, merges=:cross, witness=true,
-                                 order=:breadth, enable_rotations=true, verbose=false, stats=nothing,
-                                 levels=nothing, report=nothing, partcaps=nothing)
+                                 order=:breadth, budget=nothing, enable_rotations=true, verbose=false,
+                                 stats=nothing, levels=nothing, report=nothing, partcaps=nothing)
 
 Search for rule sets under which `targets` stay designable, as `create_designs_target_vmf` does, but from a
 starting level built from searches for the parts of a partition of the targets rather than from their fully
@@ -155,23 +155,29 @@ with are read from those, or from `partcaps`, a vector with an entry per part, `
 - `order`, with `witness` only: `:breadth`, level by level, as the full search does, or `:best`, expanding
   one system at a time, the one of fewest species first, then as greed ranks them, each keeping its `greed`
   best valid children, see `_warmstart_bestfirst!`.
+- `budget`: if an integer, the enumerations the search may run. Once it has run that many, it evaluates no
+  more records, those already being evaluated finishing, and stops, as at a witness. `nothing`, the
+  default, sets no limit.
 
 Returns the output of `_search_designs_target_vmf`, the starting systems first, with no parents in
 `network`, and besides: `start`, for each starting system, in order, the positions of the parts' systems it
 was made from; `floor`; and `witness`, the position in `systems` of a witness, the best ranked found, or
-`nothing`. `params` holds the search's keywords, with `warmstart` for those of the warm start and the parts'
+`nothing`; and `cutoff`, whether the budget ran out before the search found a witness or ended. `params`
+holds the search's keywords, with `warmstart` for those of the warm start and the parts'
 targets and caps. The output can be the `prior` of a full search of the same targets, see
 `extend_designs_target_vmf`; `compact_warmstart` stores it.
 """
 function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts, particlespecies::ParticleSpecies;
                                       maxsize::Integer, maxpolys::Integer, greed::Union{Integer,Nothing}=nothing,
                                       greedmode::Symbol, ties::Symbol=:keep, merges::Symbol=:cross,
-                                      witness::Bool=true, order::Symbol=:breadth, enable_rotations::Bool=true,
+                                      witness::Bool=true, order::Symbol=:breadth,
+                                      budget::Union{Integer,Nothing}=nothing, enable_rotations::Bool=true,
                                       verbose::Bool=false, stats=nothing, levels=nothing, report=nothing,
                                       partcaps=nothing)
     merges in (:all, :cross) || throw(ArgumentError("merges must be :all or :cross, got :$merges"))
     order in (:breadth, :best) || throw(ArgumentError("order must be :breadth or :best, got :$order"))
     order == :best && !witness && throw(ArgumentError("order=:best needs witness=true"))
+    isnothing(budget) || budget >= 0 || throw(ArgumentError("budget must be nonnegative, got $budget"))
     greedmode in (:level, :parent, :legacy) ||
         throw(ArgumentError("greedmode must be :level, :parent or :legacy, got :$greedmode"))
     ties in (:break, :keep) || throw(ArgumentError("ties must be :break or :keep, got :$ties"))
@@ -201,7 +207,7 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
     any(isempty ∘ last, lows) && throw(ArgumentError("a part has no system valid under maxsize $maxsize on its lowest level"))
 
     params = (; maxsize, maxpolys, greed, greedmode, ties, enable_rotations, prior=nothing,
-              warmstart=(; merges, witness, order, floor=floorspecies,
+              warmstart=(; merges, witness, order, budget, floor=floorspecies,
                          parts=[(; part.targets, part.caps) for part in ps]))
     out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
@@ -245,6 +251,10 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
     file!(L, vmf, rep, rules, counts; key=rep) = _add_record!(L, vmf, rep, rules, _canonicalforms(rules; perm=true))
     ctx = (; R, G, n, symmetries, enable_rotations, pruned, file!, evalkw, prior=nothing, greed, greedmode, ties,
            stats, levels, verbose)
+    # What ends the search early, see `_evaluate_level!`: a witness, if sought, or the budget spent.
+    stop = (found=Threads.Atomic{Bool}(false), iswitness=witness ? iswitness : (L, k) -> false,
+            spent=Threads.Atomic{Int}(0), budget=something(budget, typemax(Int)),
+            cut=Threads.Atomic{Bool}(false))
 
     if order == :breadth
         selected = sort(collect(eachindex(level.records)); by=k -> (rank(level, k), k))
@@ -252,24 +262,25 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
         _output!(out, level, selected, Int[], symmetries)
         start = madeof[selected]
         if !(witness && any(k -> iswitness(level, k), selected))
-            stop = witness ? (found=Threads.Atomic{Bool}(false), iswitness) : nothing
             _run_levels!(out, level.records[selected], ctx; allow, stop)
         end
     elseif isempty(level.records)
         start = madeof
     else
-        start = _warmstart_bestfirst!(out, level, madeof, ctx; allow, iswitness, rank)
+        start = _warmstart_bestfirst!(out, level, madeof, ctx; allow, iswitness, rank, stop)
     end
 
     found = findall(r -> nspecies(r) <= floorspecies, out.systems)
     w = isempty(found) ? nothing : first(found)
     verbose && println(isnothing(w) ? "no witness" : "witness: system $w, $(nspecies(out.systems[w])) species, " *
                                                      "$(out.nstructures[w]) structures")
-    return (; out..., start, floor=floorspecies, witness=w)
+    cutoff = isnothing(w) && stop.cut[]
+    verbose && cutoff && println("budget of $budget enumerations spent")
+    return (; out..., start, floor=floorspecies, witness=w, cutoff)
 end
 
 """
-    _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank)
+    _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank, stop)
 
 Search best first below the starting level `start`, whose records `madeof` says the parts' systems of,
 appending to `out`, and return `madeof` in the order the starting systems were output.
@@ -277,12 +288,13 @@ appending to `out`, and return `madeof` in the order the starting systems were o
 Each step expands the best valid record not yet expanded, that of fewest species, then of best `rank`: makes
 its merges, as `allow` allows, files those not met before nor pruned on the level below, evaluates the new
 records, and adds its `greed` best valid children, by `rank`, ties with the last included, to those to expand.
-It stops once a record `iswitness`, or when none is left. Each level's records are output at the end, those
+It stops once a record `iswitness`, when none is left, or once `stop`'s budget is spent, see
+`_evaluate_level!`, the expansion it ran out on cut short. Each level's records are output at the end, those
 expanded first, in the order they were, as `_output!` does, linked to every expanded record that generated
 them. Counts go to `stats`, summed, and to `levels`, a level per number of species, as
 `_search_designs_target_vmf` counts them, but for `output` and `kept`.
 """
-function _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank)
+function _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank, stop)
     (; R, G, n, symmetries, enable_rotations, pruned, file!, evalkw, greed, stats, levels, verbose) = ctx
     s0 = length(first(start.records).vmf.vertices)
     bylevel = Dict{Int,SearchLevel{R,G}}(s0 => start)
@@ -333,7 +345,8 @@ function _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank)
         count!(:time_merging, tmerge)
         if !isempty(new)
             count!(:records, length(new))
-            t = @elapsed evaluated, _ = _evaluate_level!(C; units=_units(C, unique(C.records[kk].group for kk in new)), evalkw...)
+            units = _units(C, unique(C.records[kk].group for kk in new))
+            t = @elapsed evaluated, _ = _evaluate_level!(C; units, stop, evalkw...)
             count!(:time_evaluating, t)
             foreach(((name, x),) -> count!(name, x), pairs(evaluated))
             for kk in new
@@ -351,6 +364,10 @@ function _warmstart_bestfirst!(out, start, madeof, ctx; allow, iswitness, rank)
             ranked = filter(kk -> rank(C, kk) <= cut, ranked)
         end
         foreach(kk -> push!(frontier, (s - 1, kk)), ranked)
+        if _stopped(stop)
+            isempty(frontier) || (stop.cut[] = true)
+            break
+        end
     end
     verbose && println("best first: $nsteps expansions")
 
