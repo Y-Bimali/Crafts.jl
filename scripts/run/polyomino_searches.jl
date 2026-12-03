@@ -64,8 +64,8 @@ const POLYOMINOES = polyomino_family(class -> length(class) == 1 ? POLY_SINGLES 
 # The class's file in the results folder `dir`, as `load_classfile` reads it, for `prior=`.
 priorclass(dir, class) = load_classfile(joinpath(dir, relpath(classfile(class...), DATA_DIR)))
 
-# The fewest species of a system in each search of a class file, `saved`, read from its levels.
-function lowest_species(saved)
+# The fewest species of a system in each search of a class file, `saved`, by key, read from its levels.
+function lowest_by_key(saved)
     lk = saved["levelkeys"]
     sp, out = findfirst(==("species"), lk), findfirst(==("output"), lk)
     return Dict(key => minimum(lv[sp, l] for l in axes(lv, 2) if lv[out, l] > 0) for (key, lv) in saved["levels"])
@@ -74,7 +74,7 @@ end
 # The keys of a class whose search in the results folder `dir`, the one of a key and its mirror image's
 # whose key comes first, found a system of a number of species in `range` at fewest, for `lowest=`.
 function lowestkeys(dir, class, range)
-    lows = lowest_species(priorclass(dir, class))
+    lows = lowest_by_key(priorclass(dir, class))
     return [key for key in classkeys(class...) if lows[min(key, mirrorkey(class..., key))] in range]
 end
 
