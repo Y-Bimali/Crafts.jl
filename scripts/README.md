@@ -35,6 +35,7 @@ lib/
   targets/              named shapes (SQMATS, TRMATS), one-sided polyominoes, polyforms from matrices
   paths.jl              where data and figures go
   analysis/hasse.jl     designability Hasse diagrams (needs Oscar)
+  analysis/geometry.jl  a polyomino's bonds, loops, symmetry and orbits (needs targets.jl)
   plotting/             tree, species-table, multiplicity-grid, binding-rule and Hasse plots
 run/polyomino_searches.jl   runs the polyomino searches
 plotting/                   scripts making figures from saved searches
