@@ -115,6 +115,23 @@ gave 2.62 h and 13%, but ran before the interactive thread was added. The class'
 slowest search, about 27 minutes in each, so the runs took 29.1, 26.6 and 27.6 minutes. One process per 16
 threads is a guess from these runs and has to be checked on the cluster.
 
+## Warm start: `:cross`, best-first, with a budget
+
+`warmstart_designs_target_vmf` starts from the lowest levels of searches for a partition of the targets,
+instead of from the seed, and, with `witness=true`, stops at a witness, a valid system at or below the floor,
+the largest of the parts' fewest species. On polyomino pairs, 4-4 to 6-6, `:cross` merges suffice: `:all`
+found a witness in exactly the same pairs, at 1.05-1.17× the time from 4-5 up (for pairs only; for larger
+target sets the fewest species can lie below the floor). Every witness had the full search's fewest species,
+and trying the warm start first, with the full search only where it misses, settles a whole class in 4-66% of
+the full search's time best-first, 48-229% breadth-first. A miss is slow, the warm start lacking the rejected
+forms the full search prunes with (as diagnosed on 6-6 (6, 42)), so best-first wants a budget, counted in
+enumerations so as not to depend on the machine: 500 lost no hit, and brings 6-6 to 16%. Not implemented yet.
+Evidence in `decisions/warmstart/README.md`; the scripts, data and outputs at the tag `warmstart-bench`.
+
+The warm start was motivated by the slowest full searches ending at their floor disproportionately often: over
+every saved pair search of 4-5 to 6-6, 89-100% of each class's slowest 10% did, against 18-57% of its fastest
+10% and 52-76% of all. It is a shortcut to witnessing that result in those searches.
+
 ## Storage
 
 A search's output is stored compactly (`compact_output`): each system as the merge that makes its first

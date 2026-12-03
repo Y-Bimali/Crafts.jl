@@ -1,123 +1,81 @@
 # Warm-start benchmarks, 2026-12-01 to 2026-12-03
 
-Evidence for DECISIONS.md's section on the warm start: the fresh full search, `create_designs_target_vmf`,
-against warm starts, `warmstart_designs_target_vmf`, from the saved singles' searches, on samples of
-polyomino pairs. Everything here is at the tag `warmstart-bench`; the commit after it keeps only a summary.
+The evidence behind DECISIONS.md's paragraph on the warm start. The tag `warmstart-bench` has, in this folder,
+the scripts that measured, analyzed and diagnosed it (`code/`), the run conditions, the data (`data/`, CSV)
+and the outputs (`output/analysis.txt`, `output/diagnosis.txt`), explained in its README. The numbers below
+are printed by the tag's `code/analyze.jl` (section (0) of `output/analysis.txt`) and `code/diagnose.jl`
+(section (0) of `output/diagnosis.txt`), not typed in.
 
-- `code/measure.jl` runs the searches and writes the CSV files of `data/`, one row per pair.
-- `code/analyze.jl` reads those alone and prints `output/analysis.txt`: `:all` against `:cross`, each
-  class's estimated total time with a warm start tried first, and a budget for the best-first warm start;
-  see "Reading analysis.txt" below.
-- `code/diagnose.jl` reruns the checks of mechanism and prints `output/diagnosis.txt`: why a miss is slow
-  (below), that `:all` adds nothing to `:cross` on 4-5, how often starting systems reach the cap, and how
-  often the saved full searches end at the floor, the slowest against the fastest, which motivated the warm
-  start. Its section (0), printed first, holds the sentences and tables DECISIONS.md and the READMEs quote
-  from these checks, every number computed by the script, as section (0) of `analysis.txt` does for the
-  CSV files.
+The fresh full search was run against warm starts from the saved singles' searches, each search alone on 8
+threads: on every pair of 4-4, 4-5 and 5-5, and on 40 pairs each of 4-6, 5-6 and 6-6, 10 from each of four
+strata, bands of the class's pairs ranked by their saved search time (the fastest 50%, the next 30%, the
+next 15%, the slowest 5%), each sampled pair then standing for its stratum. Caps from the saved class files
+(maxsize 50, maxpolys 4000, greed 5); the warm starts ran with `ties=:break`, the fresh searches with
+`:keep`.
 
-## Run conditions
+## Motivation
 
-- One search at a time, nothing else heavy running, on a laptop: AMD Ryzen 7 PRO 250 (16 threads), 14 GB,
-  under WSL2; Julia 1.13.3, 8 threads. Every run went through
-  `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -p CPUQuota=800% nice -n 19 julia
-  --project=scripts -t 8 --heap-size-hint=6G <script>`, from the Crafts.jl folder, and compiled on a small
-  pair before timing anything. Times are wall times.
-- Code: the data were measured with the warm start as it stood just before its commit, 4f64442, which then
-  made the cap on starting systems unconditional and the default `ties` `:keep`; `measure.jl` passes
-  `ties` explicitly. The checks below and `diagnose.jl`'s output ran on 4f64442 with the next changes to the
-  search, those of the budget commit.
-- Input: the class files of `data/search-trees/polyominoes`, unchanged since 2026-11-24: the pairs' saved
-  searches (`pairs-4-4` to `pairs-6-6`, for the samples, the caps and the saved times) and the singles'
-  (`singles-4` to `singles-6`, greed nothing, for the warm starts' parts).
-- Caps, from each class file: maxsize 50, maxpolys 4000, greed 5, greedmode `:parent`.
-- `ties`: `:keep` for the fresh searches, `:break` for the warm starts, the warm start's default then.
-- The cap on starting systems (`maxpolys` structures or more) was not applied when the data were measured;
-  it is always on since 4f64442. It drops 20 of 23,961 starting choices in 6-6 and none in the
-  smaller classes (`output/diagnosis.txt`, (0) and (3)).
+The slowest full searches end at their floor disproportionately often. Over every saved pair search, the
+share whose fewest species is at or below the floor, among each class's fastest and slowest by saved time
+(from the tag's `output/diagnosis.txt`, (0); 4-4, with 13 pairs, left out):
 
-The CSV files were written by earlier scripts, run as above; `measure.jl`, `analyze.jl` and `diagnose.jl`
-consolidate them, and were checked against the files. Both samples come out the same. Rerunning 93 pairs of
-`classes.csv` (every 4-4 and 4-5 pair, 4 each of 5-6 and 6-6), 2 of `fair66.csv`, 3 of `all66.csv` and 1 of
-`prior66.csv` gives the same hits, floors and fewest species, and the same enumerations but in three places,
-all explained by the search, none by the consolidation. The breadth-first warm starts that stop at a witness
-(`cross_breadth`, `all_breadth`) differ by up to 6 either way: the stop is racy across threads, work under way
-when a thread finds the witness finishing (one pair, run 5 times: 1,291 or 1,292). The best-first ones
-(`cross_best`) run 2-6 fewer: the budget commit lets a witness stop a best-first expansion part way, where
-before the expansion finished. The prior run takes 12 records from the warm start, not 16: the budget commit
-also has the full search evaluate the 4 starting systems it meets rather than take their derived outcomes,
-which have no LP outcome. `analyze.jl` gives the same estimates as the original reports, the bootstrap
-intervals aside, resampled in another row order; `diagnose.jl`, the same level counts.
+| Class | Pairs | Fastest 10% | All | Slowest 10% | Slowest 5% |
+|---|---|---|---|---|---|
+| 4-5 | 72 | 4/7 (57%) | 54/72 (75%) | 7/7 (100%) | 4/4 (100%) |
+| 5-5 | 87 | 2/9 (22%) | 45/87 (52%) | 8/9 (89%) | 4/4 (100%) |
+| 4-6 | 225 | 12/22 (55%) | 171/225 (76%) | 21/22 (95%) | 11/11 (100%) |
+| 5-6 | 570 | 18/57 (32%) | 320/570 (56%) | 52/57 (91%) | 28/28 (100%) |
+| 6-6 | 920 | 17/92 (18%) | 476/920 (52%) | 84/92 (91%) | 43/46 (93%) |
 
-## The CSV files
+The warm start is a shortcut to witnessing that result in those searches: it starts from the singles' fewest
+species and, with `witness=true`, stops once it finds a valid system at or below the floor.
 
-`measure.jl fair`, then `classes`, `prior` and `all`. A pair's key is `a-b`, the two polyominoes' numbers;
-`floor` is the larger of the two singles' fewest species, a witness a valid system at or below it; `saved_`
-is the saved full search, `fresh_` the one run here; `_low` is the fewest species found, empty if none.
+## `:all` adds nothing to `:cross` on pairs
 
-- `classes.csv`: every pair of 4-4, 4-5 and 5-5 (`stratum` 0). 4-6, 5-6 and 6-6 have too many pairs, so each
-  class's pairs are ranked by their saved full search's time and cut into four strata, bands of that ranking:
-  the fastest half (`stratum` 1), the next 30% (2), the next 15% (3) and the slowest 5% (4); 10 pairs are
-  drawn at random from each, `N` the stratum's size. Sampling the slow tail apart keeps it from being missed:
-  its 5% of pairs take 38-53% of the class's fresh search time; the analysis then weights each pair by `N` /
-  10. The fresh search: `fresh_source` `run`, `fair` when taken from `fair66.csv`, or `none` for five 6-6
-  stratum-4 pairs not run, to shorten the run (saved searches of 1.4-2.1 h), whose time `analyze.jl`
-  estimates. Four warm starts, each with `_time`, `_hit`, `_low` and `_enum`, its enumerations:
-  `cross_breadth` and `cross_best` (`:cross`, witness, breadth- and best-first), `cross_full` (`:cross`,
-  breadth-first, no witness stop, a hit if it reaches the floor) and `all_breadth` (`:all`, breadth-first,
-  witness).
-- `fair66.csv`: 33 6-6 pairs, the 15 slowest saved searches that reach the floor, the 8 slowest that do
-  not and 10 others at random: the fresh search (`fresh_enum`, its enumerations) and the `:cross` witness
-  warm start, breadth- and best-first (`_time`, `_witness`).
-- `prior66.csv`: three of those the warm start missed, its output passed as the prior of the full search:
-  the extension's time, fewest species, records taken from the warm start (`ext_cached`), enumerations
-  run and in all, and whether its output is the fresh search's (`same`).
-- `all66.csv`: the 33 pairs, `:all`, breadth-first, without a witness stop: its fewest species (`low`), the
-  valid systems there (`atlow`), how many Exact (`exact_atlow`) and their fewest structures
-  (`best_atlow`), the valid systems in all (`n`), enumerations and time.
+On the 292 pairs, `:all` found a witness in exactly the pairs `:cross` did and never went below the floor, at
+1.05-1.17× the time on 4-5 to 6-6 (0.64× on 4-4's 13 pairs), with 21-27% more enumerations. All 3,095 valid
+systems `:all` found on 4-5 keep both parts at their fewest species: each is made by cross merges alone, as
+`:cross` makes them. This appears generally true for pairs, but guarantees nothing for larger target sets,
+where the fewest species can provably lie below the floor.
 
-## Reading analysis.txt
+## Cost over whole classes
 
-Every estimate is over a whole class: a sampled pair stands for `N` / 10 pairs of its stratum, a pair of a
-fully measured class for itself. The 5 6-6 pairs of stratum 4 with no fresh search get their saved time over
-10.7 (first line): the median ratio of saved to fresh time over the 19 pairs of `fair66.csv` whose saved time
-is at least 0.9 of the least in that stratum.
+The policy: try the warm start, and run the full search only on the pairs it misses. A hit costs the warm
+start's time, a miss the warm start's and the full search's. Each percentage below is the estimated time to
+settle every pair of the class under the policy, as a percentage of the time to run the full search on every
+pair (the second column): under 100% the warm start saves time, over 100% it costs time. Hits is the share of
+the class's pairs the warm start finds a witness for.
 
-(0) The sentences DECISIONS.md and the summary README quote from these data, every number in them computed by
-`analyze.jl` from the CSV files, and the cost table: copy from here rather than retype.
+| Class | Full search alone | Hits | Best-first | Breadth-first | Best-first, 500-enumeration budget |
+|---|---|---|---|---|---|
+| 4-4 | 0.00 h | 62% | 57% | 96% | 57% |
+| 4-5 | 0.03 h | 72% | 58% | 131% | 55% |
+| 4-6 | 0.70 h | 87% | 4% | 48% | 4% |
+| 5-5 | 0.12 h | 51% | 58% | 229% | 54% |
+| 5-6 | 5.18 h | 59% | 36% | 78% | 25% |
+| 6-6 | 24.17 h | 48% | 66% | 138% | 16% |
 
-(1) `:all` against `:cross`, both breadth-first with a witness stop: per class, the pairs where both found
-a witness, only `:all`, only `:cross`, or neither, with the weighted share of the class in parentheses; the
-last column is `:all`'s total time over `:cross`'s. Below, whether `:all` ever went below the floor.
+Every hit had the fresh search's fewest species (193 pairs with a fresh search). The hits are where the time
+is: every sampled 6-6 pair above the 0.8 quantile of saved time hit, best-first in at most 22 s: about 18 h of
+full search for the class's slowest fifth reduced to 11 minutes. Below the median 2 of 10 hit. 6-6's 12
+sampled misses, all below the 0.8 quantile, took 0-373 s best-first (median 41 s), against 1-95 s (median 8 s)
+for the full search. A miss passed on as the prior of the full search saves it only 0.1-0.9% of its
+enumerations (3 pairs).
 
-(2) Is trying a warm start first worth it? The policy: run the warm start, and the full search only if it
-misses. A hit costs the warm start's time, a miss the warm start's and the full search's. `full search alone`:
-the estimated hours to run the full search on every pair of the class, the baseline. Per warm start: `hit`,
-the share of the class it finds a witness for; `total h`, the estimated hours to settle every pair of the
-class under the policy; `vs full`, those hours as a percentage of the baseline's, with a 90% interval from
-resampling each stratum's pairs: under 100% the policy saves time, 66% for best-first on 6-6 meaning about 16
-h instead of 24 h, over 100% it costs time; `saved h`, the full search's time less the warm start's, summed
-over hits (negative where the warm start is the slower); `lost h`, the warm starts' time on misses; `worst
-miss`, the slowest one, in seconds. `hits vs fresh low`: for the `:cross` breadth-first hits with a fresh
-search, whether the floor is below, at or above the fresh search's fewest species.
+## A budget in enumerations
 
-(3) The best-first warm start with a budget. First, per class, its hits' and misses' largest time and
-enumerations, the 90th percentile in parentheses, and the median fresh search time of the sampled pairs,
-unweighted. Then the policy of (2) again, but the warm start gives up once it has spent a budget, in seconds
-in the first table and in enumerations in the second, one column per budget. A warm start that gives up counts
-as a miss: it costs the share of its full run that fits in the budget, as if it progressed steadily, and then
-the full search. Each cell is the estimated hours to settle every pair of the class under that policy, as a
-percentage of the hours to run the full search on every pair: 16% for 6-6 at 500 enumerations means about 3.9
-h instead of 24.2 h. In parentheses, how many of the sampled pairs the warm start would have found a witness
-for but gives up on. `none` is no budget, the best-first row of (2).
+The largest best-first hit took 27 (4-4), 64 (4-5), 199 (4-6), 263 (5-5), 352 (5-6), 372 (6-6) enumerations,
+the largest miss 84 (4-4), 665 (4-5), 48 (4-6), 879 (5-5), 2261 (5-6), 7482 (6-6). A budget of 500
+enumerations loses no hit in any class, and brings 6-6 to 16%. Counted in enumerations rather than seconds,
+the budget does not depend on the machine.
 
 ## Why a miss is slow: 6-6 (6, 42)
 
-From `output/diagnosis.txt`, (0) and (1). The breadth-first `:cross` warm start of 6-6 (6, 42) misses, in 79 s
-against the fresh search's 4.1 s (times vary between runs: an earlier one gave 87 s and 4.7 s, a run on low
-battery 154 s and 7.6 s; the counts do not). Each level of both: the merges, those pruned as descending from a
-form rejected on a level above (counted per merge, not per distinct form), the distinct new forms (records),
-and the records by outcome, TooManyStructures, Unbounded and TooLarge by their group's status, Undesignable
-and Designable by verdict.
+From the tag's `output/diagnosis.txt`, (0). The breadth-first `:cross` warm start of 6-6 (6, 42) misses, in 79
+s against the fresh search's 4.1 s. Each level of both: the merges, those pruned as descending from a form
+rejected on a level above (counted per merge, not per distinct form), the distinct new forms (records), and
+the records by outcome, TooManyStructures, Unbounded and TooLarge by their group's status, Undesignable and
+Designable by verdict.
 
 | search | species | merges | pruned (merges) | records | unevaluated | TooManyStructures | Unbounded | TooLarge | Undesignable | Designable |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -139,3 +97,10 @@ TooLarge, 344 of 346 Unbounded, 1,285 of 1,291 Undesignable, and none of its 44 
 merged across the targets lets many of the structures it was part of in each single's system fuse: a child
 whose structures were counted allows a median 3.2× its first parent's (13× at the 90th percentile), against
 1.8× (6×) in the fresh search.
+
+## Starting systems at the cap
+
+Starting systems that together allow `maxpolys` structures or more are left out, as the full search would find
+them `TooManyStructures`: under `:cross` a merge keeps every structure but those made only of the species
+merged. The cap was not applied when these data were measured, and rarely applies: 20 of 23,961 starting
+choices in 6-6, none in the smaller classes.
