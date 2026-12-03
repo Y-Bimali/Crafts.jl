@@ -1,0 +1,107 @@
+(0) The numbers quoted in DECISIONS.md and the README, computed from the CSV files
+
+- On the 292 pairs, `:all` found a witness in exactly the pairs `:cross` did and never went below the floor, at 1.05-1.17× the time on 4-5 to 6-6 (0.64× on 4-4's 13 pairs), with 21-27% more enumerations.
+- Every hit had the fresh search's fewest species (193 pairs with a fresh search).
+- Trying the warm start first, with the full search only where it misses, settles a whole class in 4-66% of the full search's time best-first, 48-229% breadth-first. As a share of the full search alone over each class:
+
+| Class | Full search alone | Hits | Best-first | Breadth-first | Best-first, 500-enumeration budget |
+|---|---|---|---|---|---|
+| 4-4 | 0.00 h | 62% | 57% | 96% | 57% |
+| 4-5 | 0.03 h | 72% | 58% | 131% | 55% |
+| 4-6 | 0.70 h | 87% | 4% | 48% | 4% |
+| 5-5 | 0.12 h | 51% | 58% | 229% | 54% |
+| 5-6 | 5.18 h | 59% | 36% | 78% | 25% |
+| 6-6 | 24.17 h | 48% | 66% | 138% | 16% |
+
+- Every sampled 6-6 pair above the 0.8 quantile of saved time hit, best-first in at most 22 s: about 18 h of full search for the class's slowest fifth reduced to 11 minutes.
+- Below the median 2 of 10 hit. 6-6's 12 sampled misses, all below the 0.8 quantile, took 0-373 s best-first (median 41 s), against 1-95 s (median 8 s) for the full search.
+- A miss passed on as the prior of the full search saves it only 0.1-0.9% of its enumerations (3 pairs).
+- The largest best-first hit took 27 (4-4), 64 (4-5), 199 (4-6), 263 (5-5), 352 (5-6), 372 (6-6) enumerations, the largest miss 84 (4-4), 665 (4-5), 48 (4-6), 879 (5-5), 2261 (5-6), 7482 (6-6). A budget of 500 enumerations loses no hit in any class, and brings 6-6 to 16%.
+
+6-6 stratum-4 fresh times modeled as saved / 10.7 (median of 19 measured, range 5.2-16.3); 5 of 292 modeled
+
+(1) :all vs :cross, breadth, witness: pairs (weighted share of the class)
+class   pairs | both hit       :all only      :cross only    both miss      | time :all / :cross    
+4-4        13 |   8 ( 61.5%)     0 (  0.0%)     0 (  0.0%)     5 ( 38.5%)   | 0.64
+4-5        72 |  52 ( 72.2%)     0 (  0.0%)     0 (  0.0%)    20 ( 27.8%)   | 1.07
+4-6        40 |  37 ( 87.0%)     0 (  0.0%)     0 (  0.0%)     3 ( 13.0%)   | 1.17
+5-5        87 |  44 ( 50.6%)     0 (  0.0%)     0 (  0.0%)    43 ( 49.4%)   | 1.05
+5-6        40 |  29 ( 58.5%)     0 (  0.0%)     0 (  0.0%)    11 ( 41.5%)   | 1.11
+6-6        40 |  28 ( 48.0%)     0 (  0.0%)     0 (  0.0%)    12 ( 52.0%)   | 1.14
+:all witness below the floor: none
+
+(2) estimated total time over the whole class, lone search on 8 threads
+
+4-4: 13 pairs in the class, 13 measured; full search alone 0.00 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      61.5%       0.00   95.7% (  42- 201)       0.00       0.00          1 s
+  :cross best, witness         61.5%       0.00   57.3% (  23-  98)       0.00       0.00          0 s
+  :cross breadth, no stop      61.5%       0.00   89.3% (  49- 142)       0.00       0.00          0 s
+  :all breadth, witness        61.5%       0.00   75.5% (  34- 137)       0.00       0.00          0 s
+  hits vs fresh low: floor better 0, equal 8, worse 0
+
+4-5: 72 pairs in the class, 72 measured; full search alone 0.03 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      72.2%       0.04  131.0% (  88- 196)      -0.00       0.01          6 s
+  :cross best, witness         72.2%       0.02   58.0% (  30- 101)       0.02       0.01         14 s
+  :cross breadth, no stop      72.2%       0.04  137.9% (  93- 203)      -0.01       0.01          6 s
+  :all breadth, witness        72.2%       0.04  138.6% (  93- 208)      -0.01       0.01          6 s
+  hits vs fresh low: floor better 0, equal 52, worse 0
+
+4-6: 225 pairs in the class, 40 measured; full search alone 0.70 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      87.0%       0.33   47.6% (  15-  96)       0.37       0.00          0 s
+  :cross best, witness         87.0%       0.03    4.0% (   2-   7)       0.68       0.00          0 s
+  :cross breadth, no stop      87.0%       0.36   51.1% (  17- 101)       0.34       0.00          0 s
+  :all breadth, witness        87.0%       0.39   55.5% (  21- 104)       0.31       0.00          0 s
+  hits vs fresh low: floor better 0, equal 37, worse 0
+
+5-5: 87 pairs in the class, 87 measured; full search alone 0.12 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      50.6%       0.27  229.5% ( 192- 279)      -0.12       0.03          9 s
+  :cross best, witness         50.6%       0.07   58.2% (  38-  91)       0.09       0.04         16 s
+  :cross breadth, no stop      50.6%       0.27  232.0% ( 192- 285)      -0.13       0.02          9 s
+  :all breadth, witness        50.6%       0.28  240.2% ( 196- 300)      -0.13       0.03         12 s
+  hits vs fresh low: floor better 0, equal 44, worse 0
+
+5-6: 570 pairs in the class, 40 measured; full search alone 5.18 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      58.5%       4.04   77.9% (  50- 112)       1.79       0.65         33 s
+  :cross best, witness         58.5%       1.86   35.9% (  18-  57)       4.45       1.13         57 s
+  :cross breadth, no stop      58.5%       4.17   80.6% (  50- 120)       1.64       0.63         31 s
+  :all breadth, witness        58.5%       4.41   85.3% (  55- 124)       1.55       0.78         46 s
+  hits vs fresh low: floor better 0, equal 29, worse 0
+
+6-6: 920 pairs in the class, 40 measured; full search alone 24.17 h
+  warm start first               hit    total h      vs full (90%)    saved h     lost h   worst miss
+  :cross breadth, witness      48.0%      33.42  138.3% (  91- 198)      -1.05       8.20        250 s
+  :cross best, witness         48.0%      15.95   66.0% (  28- 110)      21.59      13.37        373 s
+  :cross breadth, no stop      48.0%      37.09  153.5% (  95- 226)      -4.60       8.32        250 s
+  :all breadth, witness        48.0%      37.78  156.3% ( 102- 223)      -4.66       8.95        277 s
+  hits vs fresh low: floor better 0, equal 23, worse 0
+
+(3) best-first (:cross, witness) hits and misses: max (and 90th percentile) time and enumerations
+4-4 hits  8:     0.2 (   0.2) s,     27 (   26) enum | misses  5:     0.3 (   0.2) s,     84 (   63) enum | fresh median 0.2 s
+4-5 hits 52:     3.2 (   0.3) s,     64 (   43) enum | misses 20:    13.9 (   6.5) s,    665 (  216) enum | fresh median 0.6 s
+4-6 hits 37:     2.8 (   0.8) s,    199 (   54) enum | misses  3:     0.2 (   0.2) s,     48 (   45) enum | fresh median 11.2 s
+5-5 hits 44:     3.8 (   1.6) s,    263 (   96) enum | misses 43:    15.7 (  10.2) s,    879 (  533) enum | fresh median 1.4 s
+5-6 hits 29:     1.8 (   1.2) s,    352 (   83) enum | misses 11:    57.0 (  27.0) s,   2261 ( 1809) enum | fresh median 26.9 s
+6-6 hits 28:    22.2 (   5.6) s,    372 (  202) enum | misses 12:   373.2 ( 300.2) s,   7482 ( 6506) enum | fresh median 112.2 s
+
+class total as % of the full search alone (hits lost), budget in seconds
+class            none            60            30            20            10             5             2
+4-4           57% (0)       57% (0)       57% (0)       57% (0)       57% (0)       57% (0)       57% (0)
+4-5           58% (0)       58% (0)       58% (0)       58% (0)       54% (0)       47% (0)       37% (2)
+4-6            4% (0)        4% (0)        4% (0)        4% (0)        4% (0)        4% (0)        7% (2)
+5-5           58% (0)       58% (0)       58% (0)       58% (0)       55% (0)       48% (0)       48% (3)
+5-6           36% (0)       36% (0)       32% (0)       29% (0)       22% (0)       18% (0)       16% (0)
+6-6           66% (0)       27% (0)       19% (0)       25% (1)       22% (1)       27% (3)       39% (8)
+
+class total as % of the full search alone (hits lost), budget in enumerations
+class            none          5000          2000          1000           500           200           100
+4-4           57% (0)       57% (0)       57% (0)       57% (0)       57% (0)       57% (0)       57% (0)
+4-5           58% (0)       58% (0)       58% (0)       58% (0)       55% (0)       46% (0)       41% (0)
+4-6            4% (0)        4% (0)        4% (0)        4% (0)        4% (0)        4% (0)        7% (1)
+5-5           58% (0)       58% (0)       58% (0)       58% (0)       54% (0)       49% (2)       47% (4)
+5-6           36% (0)       36% (0)       35% (0)       29% (0)       25% (0)       20% (1)       23% (3)
+6-6           66% (0)       57% (0)       32% (0)       22% (0)       16% (0)       25% (3)       33% (6)
