@@ -7,12 +7,20 @@
 #     CRAFTS_DATA=$HOME/crafts-runs/pairs-ws-8k CRAFTS_CHUNKS=64 sbatch --array=1-64%32 \
 #         scripts/slurm/polyomino_chunks.sbatch maxsize=100 maxpolys=8000 warmstart=1000 parts=$HOME/crafts-runs/singles-ext 6-7
 # %32 runs at most 32 tasks at once. The arguments after the script are the driver's, without chunk=, which
-# the script adds. With several CPUs per task, add searches=1 to run the full searches one at a time, each on
-# all the task's threads, which shortens the slowest searches; warm starts still run one per thread:
-#     ... sbatch --array=1-2000 --cpus-per-task=8 scripts/slurm/polyomino_chunks.sbatch ... searches=1 7-7 N is fixed for a class: resubmit tasks that stopped or failed with the same CRAFTS_CHUNKS,
+# the script adds. N is fixed for a class: resubmit tasks that stopped or failed with the same CRAFTS_CHUNKS,
 # as in --array=3,17, and each resumes its chunk. Once every task is done, merge the chunks into the class
 # files, with the same arguments and merge=N, on a login node or in a short job:
 #     CRAFTS_DATA=... julia --project=scripts scripts/run/polyomino_searches.jl maxsize=100 ... merge=64 6-7
+#
+# A large warm-started class runs better as two arrays, one per phase, each merged before the next starts:
+# the warm starts, which gain little from threads, on one thread per task, then the full searches of the
+# pairs they missed, costliest first, on several threads per task, one search at a time, searches=1, each
+# using all of them, which shortens the slowest searches. Each phase has its own N:
+#     CRAFTS_CHUNKS=500 sbatch --array=1-500 scripts/slurm/polyomino_chunks.sbatch ... phase=warm 7-7
+#     julia --project=scripts scripts/run/polyomino_searches.jl ... phase=warm merge=500 7-7
+#     CRAFTS_CHUNKS=200 sbatch --array=1-200 --cpus-per-task=8 scripts/slurm/polyomino_chunks.sbatch ... phase=full searches=1 7-7
+#     julia --project=scripts scripts/run/polyomino_searches.jl ... phase=full merge=200 7-7
+# where ... stands for the same arguments each time, warmstart= and parts= among them.
 #
 # Memory: a task runs one search at a time, so it needs as much as its largest search, which every search's
 # line in the log gives so far as "process peak". Set --mem from an earlier class's peaks.

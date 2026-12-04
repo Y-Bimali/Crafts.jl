@@ -120,6 +120,15 @@ A Slurm array of single-threaded tasks, each running a chunk of a class into its
 nothing is gained by running them in one process, and each task has a heap of its own. Every `n`th key of
 the class goes to a chunk, so that neighboring keys, which cost alike, spread over the chunks. A warm-started
 class runs both its phases in each chunk, since whether a target's warm start misses depends on it alone.
+A large one runs better in two arrays, one per phase (`phase=warm`, `phase=full`, `missed_family`), merged
+in between. The warm starts gain little from threads, best first (1.4 times on 8 threads, 4-7 (4, 8),
+laptop), and a full search much (4.7 times), but in one array a task of several threads would leave most
+of them idle through its few warm starts, one per thread, waiting on the slowest. So the warm starts run
+on one thread per task and the full searches on several, one at a time (`searches=1`). The full searches
+go to the chunks costliest first, as predicted by the enumerations of the two singles' searches
+(`paircost`), so that each chunk gets a share of the slow ones and runs them first rather than ending on
+one: over the full searches of 6-6 and 5-6 and the misses of 4-7, the predicted costliest fifth held about
+45% of the time, against 49-54% for the costliest fifth by time.
 A task must have the memory of its largest search, where threads in one process share theirs, so each
 search's line in the log gives its process's peak memory.
 

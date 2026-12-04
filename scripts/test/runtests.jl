@@ -9,6 +9,8 @@
 ### - a record a stopped best-first evaluation left unevaluated is not taken for a failed one,
 ### - a class run warm started runs the full search on exactly the pairs its warm starts missed,
 ### - a class run in chunks, plain or warm started, merges into the file a whole run makes,
+### - a class run warm started in two phases apart, each in chunks, runs the full searches of exactly the pairs
+###   the merged warm starts missed, costliest first by the singles' searches,
 ### - a class run one search at a time gives the same searches,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
@@ -20,7 +22,8 @@ include("../run/polyomino_searches.jl")
 const FIXTURE = load(joinpath(@__DIR__, "fixture.jld2"))
 const NOTIME = k -> !startswith(string(k), "time_")
 
-# A results folder in `dir` holding the fixture's singles of 4 cells as a class file, for warm starts' parts.
+# A results folder in `dir` holding the fixture's singles of 4 cells as a class file, for warm starts' parts,
+# each search's enumerations, for `paircost`, made up: as many as its key.
 function fixture_parts(dir)
     partsdir = joinpath(dir, "parts")
     path = classfile_in(partsdir, (4,))
@@ -28,6 +31,9 @@ function fixture_parts(dir)
     ks = [i for i in classkeys(4) if mirrorkey(4, i) >= i]
     jldsave(path; results=Dict{Any,Any}(i => FIXTURE["results"][((4,), i)] for i in ks),
             params=Dict{Any,Any}(i => FIXTURE["params"][((4,), i)] for i in ks),
+            levels=Dict{Any,Any}(i => (m = zeros(length(LEVEL_KEYS), 2); m[findfirst(==(:enumerations), LEVEL_KEYS), 1] = i; m)
+                                 for i in ks),
+            levelkeys=string.(LEVEL_KEYS),
             mirrors=Dict{Any,Any}(i => mirrorkey(4, i) for i in classkeys(4) if mirrorkey(4, i) < i))
     return partsdir
 end
@@ -187,6 +193,38 @@ end
         missed = Set(key for (key, c) in ws["results"] if c.witness == 0)
         @test !isempty(missed) && Set(keys(full["results"])) == missed
         @test all(isequal(c, FIXTURE["results"][((4, 4), key)]) for (key, c) in full["results"])
+    end
+
+    # The phases of a warm-started class run apart, each in chunks of its own number: the full searches of
+    # exactly the pairs the merged warm starts missed, each chunk's costliest first, merging into the fixture's.
+    @testset "phases" begin
+        dir = mktempdir()
+        stopfile = joinpath(dir, "STOP")
+        quiet(f) = redirect_stdout(f, devnull)
+        parts = fixture_parts(dir)
+        warm = merge(warmstart_family(500, parts), (; file=_ -> joinpath(dir, "warm", "warm.jld2"), stopfile))
+        full = merge(POLYOMINOES, (; file=_ -> joinpath(dir, "full", "full.jld2"), stopfile))
+        @test_throws ErrorException quiet(() -> missed_family(full, warm, [(4, 4)]))
+        foreach(i -> quiet(() -> run_class!(chunk_family(warm, i, 2), (4, 4))), 1:2)
+        ws = quiet(() -> merge_chunks!(warm, (4, 4), 2))
+
+        cost = paircost(parts, (4, 4))
+        source(i) = min(i, mirrorkey(4, i))
+        @test all(cost(key) == source(key[1]) + source(key[2]) for key in classkeys(4, 4))
+        missed = quiet(() -> missed_family(full, warm, [(4, 4)]; cost=class -> paircost(parts, class)))
+        ks = missed.keys((4, 4))
+        @test Set(ks) == Set(k for k in classkeys(4, 4) if ws["results"][get(ws["mirrors"], k, k)].witness == 0)
+        @test issorted(ks; by=key -> -cost(key)) && length(unique(cost.(ks))) > 1
+        n = 3
+        @test all(issorted(chunk_family(missed, i, n).keys((4, 4)); by=key -> -cost(key)) for i in 1:n)
+        foreach(i -> quiet(() -> run_class!(chunk_family(missed, i, n), (4, 4))), 1:n)
+        merged = quiet(() -> merge_chunks!(missed, (4, 4), n))
+        @test Set(keys(merged["results"])) == Set(_sources(missed, (4, 4)))
+        @test all(isequal(c, FIXTURE["results"][((4, 4), key)]) for (key, c) in merged["results"])
+
+        @test_throws ArgumentError _parseargs(["phase=full", "4-4"])
+        @test_throws ArgumentError _parseargs(["phase=warm", "warmstart=500", "parts=$parts", "searches=1", "4-4"])
+        @test _parseargs(["phase=full", "warmstart=500", "parts=$parts", "searches=1", "4-4"])[10] == :full
     end
 
     # At most one search at a time, each then on every thread, gives the same searches.

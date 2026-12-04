@@ -22,9 +22,12 @@
 ### warm started, see `run_warmstarted!`: a warm start of every pair from the searches of its two polyominoes
 ### in the singles' files of FOLDER, `:cross`, best first, stopping at a witness or after B enumerations
 ### (`nothing` for no budget), saved to pairs-n1-n2-warmstart.jld2, then the full search of only the pairs it
-### found no witness for, to pairs-n1-n2.jld2. `chunk=I/N` runs only chunk I of N of each class, in a file of
-### its own, see `chunk_family`, as the tasks of a Slurm array do; once every chunk is done, the same command
-### with `merge=N` in place of `chunk=I/N` makes the class files of them, searching nothing, see
+### found no witness for, to pairs-n1-n2.jld2. With `phase=warm` it runs only the warm starts, with `phase=full`
+### only those full searches, read from the warm starts' file, which must be whole, and ordered costliest
+### first as the singles' searches predict, see `paircost`: the two phases then run as separate jobs, each
+### chunked and merged on its own, with an N of its own. `chunk=I/N` runs only chunk I of N of each class,
+### in a file of its own, see `chunk_family`, as the tasks of a Slurm array do; once every chunk is done, the
+### same command with `merge=N` in place of `chunk=I/N` makes the class files of them, searching nothing, see
 ### `merge_chunks!`. `searches=M` runs at most M full searches at once in each process, each then using the
 ### threads left for its evaluations, which a full search gains from, about 4.7 times faster on 8 threads
 ### than on 1 (4-7 (4, 8), laptop), where a warm start, best first, gains little (1.4 times), so warm starts
@@ -41,7 +44,7 @@ global_logger(ConsoleLogger(stderr, Logging.Error))
 # searches it extends, if any, and its classes.
 function _parseargs(args)
     sets = [Symbol(name) => value for (name, value) in (split(a, '='; limit=2) for a in args if occursin('=', a))]
-    procs, prior, lowest, budget, parts, chunk, nmerge, searches = 1, nothing, nothing, false, nothing, nothing, nothing, nothing
+    procs, prior, lowest, budget, parts, chunk, nmerge, searches, phase = 1, nothing, nothing, false, nothing, nothing, nothing, nothing, nothing
     overrides = Pair{Symbol,Any}[]
     for (name, value) in sets
         if name == :procs
@@ -60,6 +63,9 @@ function _parseargs(args)
             chunk = (i, n)
         elseif name == :merge
             nmerge = parse(Int, value)
+        elseif name == :phase
+            value in ("warm", "full") || throw(ArgumentError("phase must be warm or full, not $value"))
+            phase = Symbol(value)
         elseif name == :searches
             searches = parse(Int, value)
             searches >= 1 || throw(ArgumentError("searches=$value: at least 1"))
@@ -73,7 +79,7 @@ function _parseargs(args)
             push!(overrides, name => (value == "nothing" ? nothing : parse(Int, value)))
         else
             throw(ArgumentError("only maxsize, maxpolys, greed, ties, procs, prior, lowest, warmstart, parts, " *
-                                "chunk, merge and searches can be set, not $name"))
+                                "chunk, merge, searches and phase can be set, not $name"))
         end
     end
     isnothing(lowest) || !isnothing(prior) || throw(ArgumentError("lowest= needs prior="))
@@ -85,9 +91,11 @@ function _parseargs(args)
     isempty(classes) && (classes = CLASSES)
     warm && any(c -> length(c) == 1, classes) && throw(ArgumentError("warmstart= runs pairs only: name them"))
     isnothing(chunk) || isnothing(nmerge) || throw(ArgumentError("chunk= runs a chunk, merge= merges them: not both"))
-    return NamedTuple(overrides), procs, prior, lowest, budget, parts, chunk, nmerge, searches, classes
+    isnothing(phase) || warm || throw(ArgumentError("phase= needs warmstart= and parts="))
+    phase == :warm && !isnothing(searches) && throw(ArgumentError("searches= is for full searches, not phase=warm"))
+    return NamedTuple(overrides), procs, prior, lowest, budget, parts, chunk, nmerge, searches, phase, classes
 end
-const OVERRIDES, PROCS, PRIOR, LOWEST, BUDGET, PARTS, CHUNK, MERGE, SEARCHES, ARG_CLASSES = _parseargs(ARGS)
+const OVERRIDES, PROCS, PRIOR, LOWEST, BUDGET, PARTS, CHUNK, MERGE, SEARCHES, PHASE, ARG_CLASSES = _parseargs(ARGS)
 
 const POLY_SINGLES = merge((; maxsize=50, maxpolys=4000, greed=nothing, greedmode=:level, enable_rotations=true), OVERRIDES)
 const POLY_PAIRS = merge((; maxsize=50, maxpolys=4000, greed=5, greedmode=:parent, enable_rotations=true, ties=:keep), OVERRIDES)
@@ -109,6 +117,21 @@ function pairparts(dir, class, key)
     part(t, n, i) = (; targets=[t], file=classfile_in(dir, (n,)), key=i,
                        targetsof=Dict(k => classtargets(n, k) for k in (i, mirrorkey(n, i))))
     return [part(t, class[t], key[t]) for t in 1:2]
+end
+
+# The predicted cost of the full search of a pair of `class`, a function of its key: the enumerations of
+# its two polyominoes' searches in the singles' files of `dir`, summed over their levels and added, for
+# `phase=full`. Over the full searches of 6-6, 5-6 and the misses of 4-7, its rank correlates with their
+# time's at 0.61 to 0.67, and the fifth it ranks costliest holds about 45% of their time, the costliest fifth
+# by time 49-54%.
+function paircost(dir, class)
+    function enumerations(n)
+        saved = load_classfile(classfile_in(dir, (n,)))
+        row = findfirst(==("enumerations"), saved["levelkeys"])
+        return i -> sum(saved["levels"][get(saved["mirrors"], i, i)][row, :])
+    end
+    e = Dict(n => enumerations(n) for n in unique(class))
+    return key -> e[class[1]](key[1]) + e[class[2]](key[2])
 end
 
 # Check, before running, that the singles' files of `dir` have a search of every polyomino in `classes`.
@@ -137,7 +160,7 @@ function lowestkeys(dir, class, range)
 end
 
 function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, budget=BUDGET, parts=PARTS,
-                 chunk=CHUNK, nmerge=MERGE, searches=SEARCHES)
+                 chunk=CHUNK, nmerge=MERGE, searches=SEARCHES, phase=PHASE)
     println("Singles: $POLY_SINGLES\nPairs: $POLY_PAIRS\nData: $DATA_DIR")
     isnothing(prior) || println("Extending the searches in $prior")
     warmstart = isnothing(parts) ? nothing : warmstart_family(budget, parts)
@@ -152,6 +175,14 @@ function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, b
         println("Only those whose prior search found a system of ",
                 b == typemax(Int) ? "at least $a" : a == 0 ? "at most $b" : "$a to $b", " species at fewest")
         family = merge(family, (; keys=class -> lowestkeys(prior, class, lowest)))
+    end
+    if phase == :warm
+        println("Only the warm starts")
+        family, warmstart = warmstart, nothing
+    elseif phase == :full
+        println("Only the full searches of the pairs the warm starts missed, costliest first")
+        family, warmstart = missed_family(family, warmstart, classes;
+                                           cost=isnothing(nmerge) ? class -> paircost(parts, class) : nothing), nothing
     end
     if !isnothing(nmerge)
         println("Merging the $nmerge chunks of each class")

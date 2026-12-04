@@ -442,6 +442,27 @@ function merge_warmstarted!(family, warmstart, class, n)
 end
 
 """
+    missed_family(family, warmstart, classes; cost=nothing)
+
+`family` restricted, in each class of `classes`, to the targets whose warm start found no witness, see
+`_missed`, read from the file of `warmstart` made before, whole or merged from chunks: the full searches of a
+class run warm started in two phases apart, as two Slurm arrays, the first of the warm starts, the second of
+these. With `cost`, `cost(class)` a function of a key giving its search's predicted cost, the targets are
+ordered by it, costliest first, ties in key order, so that a run, and each chunk of `chunk_family`, starts
+with its slowest searches rather than ending on them.
+"""
+function missed_family(family, warmstart, classes; cost=nothing)
+    missed = Dict(map(classes) do class
+        path = warmstart.file(class)
+        isfile(path) || error("$(warmstart.label(class)): no warm starts in $path; run and merge them first")
+        keys = _missed(family, class, load_classfile(path))
+        isnothing(cost) || (c = cost(class); sort!(keys; by=key -> -c(key)))
+        class => keys
+    end)
+    return merge(family, (; keys=class -> missed[class]))
+end
+
+"""
     run_classes(family, classes; warmstart=nothing)
 
 Run each class of `classes` of `family` in turn, see `run_class!`, until all are done or the run is

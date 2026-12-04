@@ -92,7 +92,10 @@ A large class can instead run in chunks, as a Slurm array: `slurm/polyomino_chun
 of each class named in task I, by default on one thread, each chunk in its own file under
 `chunks/<class file name>/`, then the driver's `merge=N`, with the same arguments, merges the chunks into
 the class files. How to submit, resume and merge is at the top of the script. With several CPUs per task,
-`searches=1` runs the full searches one at a time, each on all of them, which shortens the slowest.
+`searches=1` runs the full searches one at a time, each on all of them, which shortens the slowest. A
+warm-started class can run its phases as two arrays, `phase=warm` then `phase=full`, each merged before
+the next: the warm starts on one thread per task, then the full searches of the pairs they missed,
+costliest first, on several.
 
 ## Reading results
 
