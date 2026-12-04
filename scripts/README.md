@@ -88,6 +88,11 @@ of parameters, as in
 Jobs with the same parameters can share a folder, each running other classes, so that each can be sized to
 its classes and run at the same time as the others; never run one class in two jobs at once.
 
+A large class can instead run in chunks, as a Slurm array: `slurm/polyomino_chunks.sbatch` runs chunk I of N
+of each class named in task I, by default on one thread, each chunk in its own file under
+`chunks/<class file name>/`, then the driver's `merge=N`, with the same arguments, merges the chunks into
+the class files. How to submit, resume and merge is at the top of the script.
+
 ## Reading results
 
 ```julia
@@ -117,7 +122,8 @@ julia --project=scripts -t auto scripts/test/runtests.jl
 
 reruns the searches of `test/fixture.jld2` (the singles of 4 and 5 cells and the pairs of 4 and 4) and
 checks that they come out the same, that storage round-trips, that extending a search matches a fresh
-one, and that mirror images carry over. `test/make_fixture.jl` remakes the fixture, for when the
+one, that mirror images carry over, and that classes run warm started or in chunks are saved as they
+should be. `test/make_fixture.jl` remakes the fixture, for when the
 search's results are meant to change. The package's own tests are run with `Pkg.test()` from Crafts.jl.
 
 ## Before this layout

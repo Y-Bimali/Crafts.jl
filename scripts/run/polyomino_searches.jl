@@ -22,8 +22,11 @@
 ### warm started, see `run_warmstarted!`: a warm start of every pair from the searches of its two polyominoes
 ### in the singles' files of FOLDER, `:cross`, best first, stopping at a witness or after B enumerations
 ### (`nothing` for no budget), saved to pairs-n1-n2-warmstart.jld2, then the full search of only the pairs it
-### found no witness for, to pairs-n1-n2.jld2. Defining `RUN = false` before including this file only
-### defines everything. See scripts/slurm for running on a cluster.
+### found no witness for, to pairs-n1-n2.jld2. `chunk=I/N` runs only chunk I of N of each class, in a file of
+### its own, see `chunk_family`, as the tasks of a Slurm array do; once every chunk is done, the same command
+### with `merge=N` in place of `chunk=I/N` makes the class files of them, searching nothing, see
+### `merge_chunks!`. Defining `RUN = false` before including this file only defines everything. See
+### scripts/slurm for running on a cluster.
 
 include("../lib/classes/polyominoes.jl")
 include("../lib/runclasses.jl")
@@ -35,7 +38,7 @@ global_logger(ConsoleLogger(stderr, Logging.Error))
 # searches it extends, if any, and its classes.
 function _parseargs(args)
     sets = [Symbol(name) => value for (name, value) in (split(a, '='; limit=2) for a in args if occursin('=', a))]
-    procs, prior, lowest, budget, parts = 1, nothing, nothing, false, nothing
+    procs, prior, lowest, budget, parts, chunk, nmerge = 1, nothing, nothing, false, nothing, nothing, nothing
     overrides = Pair{Symbol,Any}[]
     for (name, value) in sets
         if name == :procs
@@ -48,6 +51,12 @@ function _parseargs(args)
             parts = abspath(value)
         elseif name == :warmstart
             budget = value == "nothing" ? nothing : parse(Int, value)
+        elseif name == :chunk
+            i, n = parse.(Int, split(value, '/'))
+            1 <= i <= n || throw(ArgumentError("chunk=$value: not chunk I of N, 1 <= I <= N"))
+            chunk = (i, n)
+        elseif name == :merge
+            nmerge = parse(Int, value)
         elseif name == :lowest
             a, b = occursin('-', value) ? split(value, '-'; limit=2) : (value, value)
             lowest = (isempty(a) ? 0 : parse(Int, a)):(isempty(b) ? typemax(Int) : parse(Int, b))
@@ -57,8 +66,8 @@ function _parseargs(args)
         elseif name in (:maxsize, :maxpolys, :greed)
             push!(overrides, name => (value == "nothing" ? nothing : parse(Int, value)))
         else
-            throw(ArgumentError("only maxsize, maxpolys, greed, ties, procs, prior, lowest, warmstart and parts " *
-                                "can be set, not $name"))
+            throw(ArgumentError("only maxsize, maxpolys, greed, ties, procs, prior, lowest, warmstart, parts, " *
+                                "chunk and merge can be set, not $name"))
         end
     end
     isnothing(lowest) || !isnothing(prior) || throw(ArgumentError("lowest= needs prior="))
@@ -69,9 +78,10 @@ function _parseargs(args)
     classes = parseclass.(filter(a -> !occursin('=', a), args))
     isempty(classes) && (classes = CLASSES)
     warm && any(c -> length(c) == 1, classes) && throw(ArgumentError("warmstart= runs pairs only: name them"))
-    return NamedTuple(overrides), procs, prior, lowest, budget, parts, classes
+    isnothing(chunk) || isnothing(nmerge) || throw(ArgumentError("chunk= runs a chunk, merge= merges them: not both"))
+    return NamedTuple(overrides), procs, prior, lowest, budget, parts, chunk, nmerge, classes
 end
-const OVERRIDES, PROCS, PRIOR, LOWEST, BUDGET, PARTS, ARG_CLASSES = _parseargs(ARGS)
+const OVERRIDES, PROCS, PRIOR, LOWEST, BUDGET, PARTS, CHUNK, MERGE, ARG_CLASSES = _parseargs(ARGS)
 
 const POLY_SINGLES = merge((; maxsize=50, maxpolys=4000, greed=nothing, greedmode=:level, enable_rotations=true), OVERRIDES)
 const POLY_PAIRS = merge((; maxsize=50, maxpolys=4000, greed=5, greedmode=:parent, enable_rotations=true, ties=:keep), OVERRIDES)
@@ -120,12 +130,13 @@ function lowestkeys(dir, class, range)
     return [key for key in classkeys(class...) if lows[min(key, mirrorkey(class..., key))] in range]
 end
 
-function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, budget=BUDGET, parts=PARTS)
+function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, budget=BUDGET, parts=PARTS,
+                 chunk=CHUNK, nmerge=MERGE)
     println("Singles: $POLY_SINGLES\nPairs: $POLY_PAIRS\nData: $DATA_DIR")
     isnothing(prior) || println("Extending the searches in $prior")
     warmstart = isnothing(parts) ? nothing : warmstart_family(budget, parts)
     if !isnothing(warmstart)
-        checkparts(parts, classes)
+        isnothing(nmerge) && checkparts(parts, classes)
         println("Warm started from the singles in $parts, with a budget of ",
                 isnothing(budget) ? "no limit" : "$budget enumerations")
     end
@@ -135,6 +146,17 @@ function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, b
         println("Only those whose prior search found a system of ",
                 b == typemax(Int) ? "at least $a" : a == 0 ? "at most $b" : "$a to $b", " species at fewest")
         family = merge(family, (; keys=class -> lowestkeys(prior, class, lowest)))
+    end
+    if !isnothing(nmerge)
+        println("Merging the $nmerge chunks of each class")
+        foreach(class -> isnothing(warmstart) ? merge_chunks!(family, class, nmerge) :
+                                                merge_warmstarted!(family, warmstart, class, nmerge), classes)
+        return
+    end
+    if !isnothing(chunk)
+        println("Chunk $(chunk[1]) of $(chunk[2]) of each class")
+        family = chunk_family(family, chunk...)
+        isnothing(warmstart) || (warmstart = chunk_family(warmstart, chunk...))
     end
     if procs > 1
         start_workers(procs, [joinpath(@__DIR__, "..", "lib", "classes", "polyominoes.jl"), joinpath(@__DIR__, "..", "lib", "runclasses.jl")])

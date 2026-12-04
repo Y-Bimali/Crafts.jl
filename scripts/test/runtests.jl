@@ -8,6 +8,7 @@
 ###   fresh search,
 ### - a record a stopped best-first evaluation left unevaluated is not taken for a failed one,
 ### - a class run warm started runs the full search on exactly the pairs its warm starts missed,
+### - a class run in chunks, plain or warm started, merges into the file a whole run makes,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
@@ -17,6 +18,18 @@ include("../run/polyomino_searches.jl")
 
 const FIXTURE = load(joinpath(@__DIR__, "fixture.jld2"))
 const NOTIME = k -> !startswith(string(k), "time_")
+
+# A results folder in `dir` holding the fixture's singles of 4 cells as a class file, for warm starts' parts.
+function fixture_parts(dir)
+    partsdir = joinpath(dir, "parts")
+    path = classfile_in(partsdir, (4,))
+    mkpath(dirname(path))
+    ks = [i for i in classkeys(4) if mirrorkey(4, i) >= i]
+    jldsave(path; results=Dict{Any,Any}(i => FIXTURE["results"][((4,), i)] for i in ks),
+            params=Dict{Any,Any}(i => FIXTURE["params"][((4,), i)] for i in ks),
+            mirrors=Dict{Any,Any}(i => mirrorkey(4, i) for i in classkeys(4) if mirrorkey(4, i) < i))
+    return partsdir
+end
 
 @testset "polyomino searches" begin
     @testset "rerun $(classlabel(class)) $key" for ((class, key), c) in sort!(collect(FIXTURE["results"]); by=first)
@@ -121,15 +134,8 @@ const NOTIME = k -> !startswith(string(k), "time_")
     # pairs whose warm start found no witness, and are the fresh ones; each warm start decodes back to itself.
     @testset "warm-started class" begin
         dir = mktempdir()
-        partsdir = joinpath(dir, "parts")
-        path = classfile_in(partsdir, (4,))
-        mkpath(dirname(path))
-        ks = [i for i in classkeys(4) if mirrorkey(4, i) >= i]
-        jldsave(path; results=Dict{Any,Any}(i => FIXTURE["results"][((4,), i)] for i in ks),
-                params=Dict{Any,Any}(i => FIXTURE["params"][((4,), i)] for i in ks),
-                mirrors=Dict{Any,Any}(i => mirrorkey(4, i) for i in classkeys(4) if mirrorkey(4, i) < i))
         stopfile = joinpath(dir, "STOP")
-        warm = merge(warmstart_family(500, partsdir), (; file=_ -> joinpath(dir, "warm.jld2"), stopfile))
+        warm = merge(warmstart_family(500, fixture_parts(dir)), (; file=_ -> joinpath(dir, "warm.jld2"), stopfile))
         full = redirect_stdout(() -> run_warmstarted!(merge(POLYOMINOES, (; file=_ -> joinpath(dir, "full.jld2"), stopfile)),
                                                       warm, (4, 4)), devnull)
         ws = load_classfile(joinpath(dir, "warm.jld2"))
@@ -145,6 +151,41 @@ const NOTIME = k -> !startswith(string(k), "time_")
             @test isequal(compact_warmstart(w), c)
             c.witness == 0 || @test nspecies(w.systems[w.witness]) <= w.floor
         end
+    end
+
+    # A class run in chunks, merged: every search the fixture's, each with its chunk's run, the mirror images
+    # linked as in a whole run; warm started, the full searches of exactly the pairs the warm starts missed.
+    # The merge refuses a missing chunk and a class file already made.
+    @testset "chunks" begin
+        dir = mktempdir()
+        stopfile = joinpath(dir, "STOP")
+        fam(name) = merge(POLYOMINOES, (; file=class -> joinpath(dir, name, "$(classlabel(class)).jld2"), stopfile))
+        quiet(f) = redirect_stdout(f, devnull)
+        n = 5
+        for i in 1:n
+            quiet(() -> run_class!(chunk_family(fam("plain"), i, n), (5,)))
+        end
+        merged = quiet(() -> merge_chunks!(fam("plain"), (5,), n))
+        @test length(merged["runs"]) == n && Set(values(merged["run"])) == Set(1:n)
+        @test merged["mirrors"] == Dict{Any,Any}(i => mirrorkey(5, i) for i in classkeys(5) if mirrorkey(5, i) < i)
+        @test Set(keys(merged["results"])) == Set(i for i in classkeys(5) if mirrorkey(5, i) >= i)
+        @test all(isequal(c, FIXTURE["results"][((5,), i)]) for (i, c) in merged["results"])
+        @test_throws ErrorException quiet(() -> merge_chunks!(fam("plain"), (5,), n))
+        rm(joinpath(dir, "plain", "singles 5.jld2"))
+        rm(chunkfile(joinpath(dir, "plain", "singles 5.jld2"), 2, n))
+        @test_throws ErrorException quiet(() -> merge_chunks!(fam("plain"), (5,), n))
+
+        warm = merge(warmstart_family(500, fixture_parts(dir)), (; file=_ -> joinpath(dir, "warm", "warm.jld2"), stopfile))
+        n = 3
+        for i in 1:n
+            quiet(() -> run_warmstarted!(chunk_family(fam("full"), i, n), chunk_family(warm, i, n), (4, 4)))
+        end
+        full = quiet(() -> merge_warmstarted!(fam("full"), warm, (4, 4), n))
+        ws = load_classfile(joinpath(dir, "warm", "warm.jld2"))
+        @test length(ws["runs"]) == n && length(ws["results"]) == count(k -> mirrorkey(4, 4, k) >= k, classkeys(4, 4))
+        missed = Set(key for (key, c) in ws["results"] if c.witness == 0)
+        @test !isempty(missed) && Set(keys(full["results"])) == missed
+        @test all(isequal(c, FIXTURE["results"][((4, 4), key)]) for (key, c) in full["results"])
     end
 
     @testset "worker processes" begin

@@ -9,7 +9,9 @@
 ### file of earlier searches of the class to extend, as `load_classfile` reads it, or `parts(class, key)`, the
 ### parts of a warm start of each key rather than a search, see `_warmstart_here` and `run_classes`. See
 ### lib/classes/polyominoes.jl.
-### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`.
+### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`. A
+### class can also be run in chunks, each in its own file, by separate runs, then merged, see `chunk_family`
+### and `merge_chunks!`.
 
 using Dates, SHA, Pkg, Distributed
 
@@ -104,7 +106,8 @@ end
 _gcclock() = (Base.gc_time_ns(), time_ns())
 
 # One search of `run_class!`, run in the process it is called in: the output to save, with its time,
-# stats and levels, its LP anomalies, its number of systems, its lowest species and the process's `_gcclock`.
+# stats and levels, its LP anomalies, its number of systems, its lowest species, the process's `_gcclock` and
+# its peak memory so far, `maxrss`, in bytes.
 # `prior`, if not `nothing`, is the `result` and `params` of an earlier search of the targets, which this one
 # extends; `parts`, if not `nothing`, makes it a warm start, see `_warmstart_here`. A call from the main
 # process runs as a task tied to the interactive thread, so the search is spawned on the others.
@@ -118,7 +121,7 @@ function _search_here(targets, ps, prior)
                                         report=a -> push!(anomalies, a), prior=p)
     end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
-            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), gc=_gcclock())
+            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), gc=_gcclock(), maxrss=Sys.maxrss())
 end
 
 # The class files the parts of warm starts are read from, by path, each read once per process.
@@ -145,7 +148,7 @@ function _warmstart_here(targets, ps, parts)
     note = isnothing(ws.witness) ? "no witness$(ws.cutoff ? ", budget spent" : "")" : "witness, floor $(ws.floor)"
     return (; result=compact_warmstart(ws), time=t, stats=st, levels=level_matrix(lv), anomalies,
             nsystems=length(ws.systems), lowest=isempty(ws.systems) ? 0 : minimum(nspecies, ws.systems), note,
-            gc=_gcclock())
+            gc=_gcclock(), maxrss=Sys.maxrss())
 end
 
 # The share of `(gc, clock)` spent in garbage collection since `(gc0, clock0)`.
@@ -191,7 +194,9 @@ run once the searches under way finish, after saving. Runs sharing a data folder
 
 An LP anomaly points to a bug or a failed solve, so each is printed in full when its search ends, in a
 block starting `!!!`, and the class's are listed at its end. Each search's line in the log, and the class's
-at its end, give the share of time its process has spent in garbage collection since the class started.
+at its end, give the share of time its process has spent in garbage collection since the class started;
+each search's also its process's peak memory so far, which, in a process running one search at a time, is
+the largest search's yet.
 """
 function run_class!(family, class; saveevery=300)
     path = family.file(class)
@@ -274,6 +279,7 @@ function run_class!(family, class; saveevery=300)
                 println("[$label $k/$(length(todo))] $key: $(_seconds(s.time)), $(s.nsystems) systems, ",
                         "lowest $(s.lowest) species", haswarm ? ", $(s.note)" : "", "; enumerating $(_seconds(get(s.stats, :time_enumerating, 0.0))), ",
                         "hull $(_seconds(get(s.stats, :time_hull, 0.0))); GC $(round(Int, 100_gcshare(gc0[pid], s.gc)))%",
+                        ", process peak $(round(s.maxrss / 2^30; digits=1)) GB",
                         length(pids) > 1 ? " on worker $pid" : "", "; class done in ~$(_seconds(remaining))",
                         get(s.stats, :lpanomalies, 0) > 0 ? "; !!! $(s.stats[:lpanomalies]) LP ANOMALIES" : "")
                 flush(stdout)
@@ -327,8 +333,14 @@ A target with a witness thus has no full search, and the full search's file is a
 of those targets alone. Returns that file as `load_classfile` reads it.
 """
 function run_warmstarted!(family, warmstart, class)
+    missed = _missed(family, class, run_class!(warmstart, class))
+    return run_class!(merge(family, (; keys=_ -> missed)), class)
+end
+
+# The keys of `class` of `family` whose warm start in `ws`, a warm starts' file as `load_classfile` reads it,
+# found no witness, a key linked to its mirror image going with its image; each must have a warm start.
+function _missed(family, class, ws)
     label = family.label(class)
-    ws = run_class!(warmstart, class)
     allkeys = family.keys(class)
     sourceof(key) = get(ws["mirrors"], key, key)
     unsearched = [key for key in allkeys if !haskey(ws["results"], sourceof(key))]
@@ -339,14 +351,98 @@ function run_warmstarted!(family, warmstart, class)
     println("\n=== $label: the warm start found a witness for $(nws - nmissed) of $nws targets searched; ",
             "the full search for the other $nmissed")
     flush(stdout)
-    return run_class!(merge(family, (; keys=_ -> missed)), class)
+    return missed
+end
+
+# ------ Classes in chunks
+
+# The file of chunk `i` of `n` of the class whose file is `path`: in chunks/<its name>/ beside it.
+chunkfile(path, i, n) = joinpath(dirname(path), "chunks", splitext(basename(path))[1], "$(lpad(i, 4, '0'))-of-$(lpad(n, 4, '0')).jld2")
+
+"""
+    chunk_family(family, i, n)
+
+`family` restricted to chunk `i` of `n` of each class: of the keys a run of the class would search, not
+linked to their mirror images, every `n`th from the `i`th, in order, so that keys of neighboring cost spread
+over the chunks; saved in their own file, see `chunkfile`. Each chunk runs, stops and resumes as a class
+does, and a chunk's searches never depend on another's, warm started too, see `run_warmstarted!`, so the
+chunks can run in separate jobs, a Slurm array, with any number of threads. A class's chunks must all be of
+the same `n`; `merge_chunks!` makes its file of them.
+"""
+function chunk_family(family, i, n)
+    1 <= i <= n || throw(ArgumentError("chunk $i of $n"))
+    file(class) = (path = chunkfile(family.file(class), i, n); mkpath(dirname(path)); path)
+    return merge(family, (; file, keys=class -> _sources(family, class)[i:n:end]))
+end
+
+# The keys of a class of `family` a run searches, those not linked to their mirror images.
+_sources(family, class) = [key for key in family.keys(class) if !(family.mirrorkey(class, key) < key)]
+
+"""
+    merge_chunks!(family, class, n)
+
+Make the file of `class` of `family` from its `n` chunks, see `chunk_family`, and return it as
+`load_classfile` reads it: every search of every chunk, each with the run it was made in, the chunks' runs
+listed in order, and each key linked to its mirror image as `run_class!` links them. Refuses if the class
+file exists, if a chunk is missing or there are chunks of another number, if a search ran with other
+parameters than `family.params(class)`, or if the chunks do not hold exactly the searches of the class.
+The chunk files are left as they are.
+"""
+function merge_chunks!(family, class, n)
+    label, path, ps = family.label(class), family.file(class), family.params(class)
+    isfile(path) && error("$label: $path exists; merge only into a class file not yet made")
+    paths = [chunkfile(path, i, n) for i in 1:n]
+    absent = filter(!isfile, paths)
+    isempty(absent) || error("$label: $(length(absent)) of the $n chunks are missing, $(basename(first(absent))) first")
+    dir = dirname(first(paths))
+    others = setdiff(filter(f -> endswith(f, ".jld2"), readdir(dir)), basename.(paths))
+    isempty(others) || error("$label: $dir has other files than the $n chunks, $(first(others)) first")
+    merged = Dict{String,Any}(name => Dict{Any,Any}() for name in DATA_NAMES)
+    runs, levelkeys = Dict{String,Any}[], nothing
+    for p in paths
+        c = load_classfile(p)
+        isempty(c["mirrors"]) || error("$label: $(basename(p)) links targets to their mirror images")
+        isnothing(levelkeys) && (levelkeys = c["levelkeys"])
+        c["levelkeys"] == levelkeys || error("$label: $(basename(p)) has other level keys")
+        for key in keys(c["results"])
+            haskey(merged["results"], key) && error("$label: $key is in two chunks")
+            c["params"][key] == ps || error("$label: $key in $(basename(p)) ran with $(c["params"][key]), not $ps")
+            foreach(name -> merged[name][key] = c[name][key], ("results", "times", "stats", "levels", "params"))
+            merged["run"][key] = c["run"][key] + length(runs)
+        end
+        append!(runs, c["runs"])
+    end
+    for key in family.keys(class)
+        mk = family.mirrorkey(class, key)
+        mk < key && (merged["mirrors"][key] = mk)
+    end
+    want, got = Set(_sources(family, class)), Set(keys(merged["results"]))
+    want == got || error("$label: the chunks lack $(length(setdiff(want, got))) searches of the class and hold ",
+                         "$(length(setdiff(got, want))) others")
+    save_whole(path; (Symbol(name) => merged[name] for name in DATA_NAMES)..., runs,
+               levelkeys=something(levelkeys, string.(LEVEL_KEYS)))
+    println("=== $label: merged $n chunks, $(length(got)) searches from $(length(runs)) runs, into $path")
+    flush(stdout)
+    return load_classfile(path)
+end
+
+"""
+    merge_warmstarted!(family, warmstart, class, n)
+
+Merge the chunks of `class` run warm started, see `run_warmstarted!`: those of the warm starts, then those of
+the full searches, which must be of exactly the targets the warm starts missed.
+"""
+function merge_warmstarted!(family, warmstart, class, n)
+    missed = _missed(family, class, merge_chunks!(warmstart, class, n))
+    return merge_chunks!(merge(family, (; keys=_ -> missed)), class, n)
 end
 
 """
     run_classes(family, classes; warmstart=nothing)
 
 Run each class of `classes` of `family` in turn, see `run_class!`, until all are done or the run is
-stopped. With `warmstart`, a family, each class runs warm started, see `run_warmstarted!`.
+stopped. With `warmstart`, a family, each class runs warm started, see `run_warmstarted!`. For a chunk of
+each class, pass families restricted to it, see `chunk_family`.
 """
 function run_classes(family, classes; warmstart=nothing)
     # Run from the terminal, Julia would otherwise quit at Ctrl-C rather than let the class be saved.

@@ -115,6 +115,14 @@ gave 2.62 h and 13%, but ran before the interactive thread was added. The class'
 slowest search, about 27 minutes in each, so the runs took 29.1, 26.6 and 27.6 minutes. One process per 16
 threads is a guess from these runs and has to be checked on the cluster.
 
+A Slurm array of single-threaded tasks, each running a chunk of a class into its own file
+(`chunk_family`, `merge_chunks!`), goes further: the searches share nothing but the results folder, so
+nothing is gained by running them in one process, and each task has a heap of its own. Every `n`th key of
+the class goes to a chunk, so that neighboring keys, which cost alike, spread over the chunks. A warm-started
+class runs both its phases in each chunk, since whether a target's warm start misses depends on it alone.
+A task must have the memory of its largest search, where threads in one process share theirs, so each
+search's line in the log gives its process's peak memory.
+
 ## Warm start: `:cross`, best-first, with a budget
 
 `warmstart_designs_target_vmf` starts from the lowest levels of searches for a partition of the targets,

@@ -58,17 +58,7 @@ echo "$(julia --version); the Manifest wants $(grep -m1 julia_version scripts/Ma
 echo "Arguments: $*"
 echo "Results in $CRAFTS_DATA"
 
-# Julia runs in the background so that this script can act on the signal while it runs.
-julia --project=scripts -t "$threads" scripts/run/polyomino_searches.jl "$@" &
-pid=$!
-trap 'echo "$(date): time nearly up, creating $stopfile"; touch "$stopfile"' USR1
 status=0
-wait "$pid" || status=$?
-# After the signal, `wait` returns at once, while Julia finishes the searches under way and saves.
-while kill -0 "$pid" 2>/dev/null; do
-    status=0
-    wait "$pid" || status=$?
-done
-rm -f "$stopfile"
+run_until_stopped "$stopfile" "$threads" "$@" || status=$?
 echo "Finished $(date), exit status $status"
 exit "$status"

@@ -21,3 +21,23 @@ commit() {
 usable_cpus() {
     env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc
 }
+
+# Run the driver on `threads` threads with the arguments after them, and return its exit status. When the job
+# gets USR1, ahead of its time limit, create `stopfile`, so that the searches under way finish and are saved,
+# and wait for Julia to end; remove `stopfile` at the end.
+run_until_stopped() {
+    local stopfile=$1 threads=$2
+    shift 2
+    # Julia runs in the background so that this script can act on the signal while it runs.
+    julia --project=scripts -t "$threads" scripts/run/polyomino_searches.jl "$@" &
+    local pid=$! status=0
+    trap 'echo "$(date): time nearly up, creating $stopfile"; touch "$stopfile"' USR1
+    wait "$pid" || status=$?
+    # After the signal, `wait` returns at once, while Julia finishes the searches under way and saves.
+    while kill -0 "$pid" 2>/dev/null; do
+        status=0
+        wait "$pid" || status=$?
+    done
+    rm -f "$stopfile"
+    return "$status"
+}
