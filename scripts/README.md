@@ -91,7 +91,8 @@ its classes and run at the same time as the others; never run one class in two j
 A large class can instead run in chunks, as a Slurm array: `slurm/polyomino_chunks.sbatch` runs chunk I of N
 of each class named in task I, by default on one thread, each chunk in its own file under
 `chunks/<class file name>/`, then the driver's `merge=N`, with the same arguments, merges the chunks into
-the class files. How to submit, resume and merge is at the top of the script.
+the class files. How to submit, resume and merge is at the top of the script. With several CPUs per task,
+`searches=1` runs the full searches one at a time, each on all of them, which shortens the slowest.
 
 ## Reading results
 

@@ -9,6 +9,7 @@
 ### - a record a stopped best-first evaluation left unevaluated is not taken for a failed one,
 ### - a class run warm started runs the full search on exactly the pairs its warm starts missed,
 ### - a class run in chunks, plain or warm started, merges into the file a whole run makes,
+### - a class run one search at a time gives the same searches,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
@@ -186,6 +187,15 @@ end
         missed = Set(key for (key, c) in ws["results"] if c.witness == 0)
         @test !isempty(missed) && Set(keys(full["results"])) == missed
         @test all(isequal(c, FIXTURE["results"][((4, 4), key)]) for (key, c) in full["results"])
+    end
+
+    # At most one search at a time, each then on every thread, gives the same searches.
+    @testset "one search at a time" begin
+        dir = mktempdir()
+        one = merge(POLYOMINOES, (; file=_ -> joinpath(dir, "one.jld2"), stopfile=joinpath(dir, "STOP"), searches=1))
+        saved = redirect_stdout(() -> run_class!(one, (5,)), devnull)
+        @test Set(keys(saved["results"])) == Set(i for i in classkeys(5) if mirrorkey(5, i) >= i)
+        @test all(isequal(c, FIXTURE["results"][((5,), i)]) for (i, c) in saved["results"])
     end
 
     @testset "worker processes" begin

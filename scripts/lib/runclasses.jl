@@ -7,8 +7,8 @@
 ### - `label(class)`: its name in the log, and `describe(class, key)`: a key's targets, in reports,
 ### and `stopfile`, a file whose creation stops the run between searches, and optionally `prior(class)`, the
 ### file of earlier searches of the class to extend, as `load_classfile` reads it, or `parts(class, key)`, the
-### parts of a warm start of each key rather than a search, see `_warmstart_here` and `run_classes`. See
-### lib/classes/polyominoes.jl.
+### parts of a warm start of each key rather than a search, see `_warmstart_here` and `run_classes`, and
+### `searches`, the most searches a process runs at once, see `run_class!`. See lib/classes/polyominoes.jl.
 ### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`. A
 ### class can also be run in chunks, each in its own file, by separate runs, then merged, see `chunk_family`
 ### and `merge_chunks!`.
@@ -184,7 +184,9 @@ _seconds(t) = t < 120 ? "$(round(t; digits=1)) s" : t < 7200 ? "$(round(t / 60; 
 Search every target of `class` of `family` not yet in its file, and return the file's contents as
 `load_classfile` reads them. Of a target and its mirror image, only the one whose key comes first is
 searched, the other linked to it in `mirrors`. The searches run side by side, one per thread, on the worker
-processes if there are any, see `start_workers`, and otherwise on this one. The class is saved every
+processes if there are any, see `start_workers`, and otherwise on this one; with `family.searches`, at most
+that many at once in each process, each search then spreading its evaluations over the threads left, as a
+search does over all of them. The class is saved every
 `saveevery` seconds and when it ends, see `save_whole`. A target already in the file is skipped, so a run
 stopped picks up where it left off; the file's searches must all have run with `family.params(class)`.
 With `family.prior`, each search extends the target's search in the prior file, which must have one, see
@@ -294,11 +296,13 @@ function run_class!(family, class; saveevery=300)
     # A task per thread of each worker process, waiting on its searches, or per thread of this one, running them.
     # The tasks of the processes take turns, so that the first searches go to each process in turn: neighboring
     # keys often cost alike, and the slowest of a class would otherwise share one process while others idle.
+    # At most `family.searches` of them in each process, if it has one.
+    cap(n) = hasproperty(family, :searches) ? min(n, family.searches) : n
     tasks = if nprocs() > 1
-        nt = Dict(pid => remotecall_fetch(Threads.nthreads, pid) for pid in pids)
+        nt = Dict(pid => cap(remotecall_fetch(Threads.nthreads, pid)) for pid in pids)
         [@async(worker(pid)) for t in 1:maximum(values(nt)) for pid in pids if t <= nt[pid]]
     else
-        [Threads.@spawn(worker(myid())) for _ in 1:Threads.nthreads()]
+        [Threads.@spawn(worker(myid())) for _ in 1:cap(Threads.nthreads())]
     end
     try
         foreach(wait, tasks)
