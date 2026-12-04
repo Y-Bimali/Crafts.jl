@@ -394,11 +394,18 @@ function _failreason(level::SearchLevel, k)
     return level.records[k].lp == -1 ? FailFreeFail : FailUndesignable
 end
 
-# Append to `failed`, the output's, every record of the level that is not valid, in order, but for those of
-# groups left `Unevaluated` by a stopped evaluation, see `_evaluate_level!`.
+# Whether record `k` was evaluated. A stopped evaluation, see `_evaluate_level!`, leaves the records of the
+# units it skipped unevaluated: their groups `Unevaluated`, or, for a record a best-first search filed in a
+# group an earlier expansion had enumerated, its group `Bounded` but its verdict `nothing`, see
+# `_warmstart_bestfirst!`.
+_evaluated(level::SearchLevel, k) =
+    (st = _status(level, k); st != Unevaluated && !(st == Bounded && isnothing(level.records[k].verdict)))
+
+# Append to `failed`, the output's, every record of the level that is not valid, in order, but for those a
+# stopped evaluation left unevaluated, see `_evaluated`.
 function _failed!(failed, level::SearchLevel)
     for (k, r) in enumerate(level.records)
-        (_isvalid(level, k) || _status(level, k) == Unevaluated) && continue
+        (_isvalid(level, k) || !_evaluated(level, k)) && continue
         push!(failed.vmfs, r.vmf)
         push!(failed.reasons, _failreason(level, k))
         push!(failed.nstructures, _nstructures(level, k))

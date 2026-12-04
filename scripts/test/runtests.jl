@@ -6,6 +6,7 @@
 ### - a mirror image's search, carried over from its image's, is what a fresh search of it finds,
 ### - a warm start, whole or cut short by a budget, decodes back to itself, and extending from it gives the
 ###   fresh search,
+### - a record a stopped best-first evaluation left unevaluated is not taken for a failed one,
 ### - a class run warm started runs the full search on exactly the pairs its warm starts missed,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
@@ -98,6 +99,22 @@ const NOTIME = k -> !startswith(string(k), "time_")
         half = warmstart_designs_target_vmf(targets, parts, UnitSquare; ps..., witness=false, budget=st[:enumerations] ÷ 2, stats=sb)
         @test st[:enumerations] ÷ 2 <= sb[:enumerations] <= st[:enumerations] && roundtrip(half)
         @test isequal(compact_output(extend_designs_target_vmf(half, targets, UnitSquare; ps...)), FIXTURE["results"][(class, key)])
+    end
+
+    # A record a stopped best-first evaluation left unevaluated, filed in a group enumerated before it, is left
+    # out of the failed records, as one of a group never enumerated is, rather than taken for a failed one.
+    @testset "unevaluated records" begin
+        seed = fully_addressable_designs(classtargets(4, 4, (1, 3)), UnitSquare)
+        vmf = VertexMergedForm(nspecies(seed), species(seed, 1))
+        level = SearchLevel{typeof(seed),typeof(first(Crafts._canonicalforms(seed)))}()
+        k = _add_record!(level, vmf, vmf, seed, Crafts._canonicalforms(seed; perm=true))
+        failed() = _failed!((vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[],
+                             lpoutcomes=Int8[]), level)
+        @test isempty(failed().vmfs)
+        level.groups[level.records[k].group].status = Bounded
+        @test isempty(failed().vmfs)
+        level.records[k].verdict = Undesignable
+        @test failed().reasons == [FailFreeFail]
     end
 
     # A class run warm started, from a folder of the fixture's singles: the full searches are of exactly the
