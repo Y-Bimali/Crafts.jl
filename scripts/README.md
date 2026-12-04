@@ -58,6 +58,12 @@ Every class has polyominoes of 4 to 8 cells; the singles of 9 cells, `9`, run on
 `maxpolys=8000 4 5 6`, and `procs=N` runs the searches on N Julia processes sharing the threads, each with
 its own garbage collector: with more than about 16 threads, use one process per 16.
 
+`warmstart=B parts=FOLDER`, for pairs, first tries a warm start of each pair from the searches of its two
+polyominoes in the singles' files of FOLDER, a results folder, stopping at a witness or after B
+enumerations, and runs the full search only on the pairs it found no witness for. The warm starts go to
+`pairs-n1-n2-warmstart.jld2`, the full searches to `pairs-n1-n2.jld2`, as usual but for those pairs alone.
+See the top of `run/polyomino_searches.jl` for these and the other options.
+
 A class is the singles of one size or the pairs of two sizes, saved in one file in
 `data/search-trees/polyominoes/`. The searches of a class run side by side on the threads, the file is
 saved every 5 minutes, and targets already in it are skipped, so a run that stops picks up where it left

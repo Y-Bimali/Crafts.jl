@@ -247,6 +247,8 @@ does a search's, but for its starting systems, which have no parent to be made f
 - `startforms`: the first form of each starting system, a column each, see `_packform`,
 - `start`, `floor`, `witness`, `cutoff`: as in `ws`, `start` a column per starting system, `witness` 0 for
   none,
+- `parts`: the parts' targets and caps, as in `ws.params.warmstart`, which a run's saved `params`, its
+  keywords, lack,
 - `merges`, `edges`, `expanded`, `nvariants`, `nstructures`, `maxsizes`: as `compact_output` has them, the
   merge of a starting system 0,
 - `lpanomalies`: the systems whose LP was an anomaly, every other having ended `OPTIMAL` but the starting
@@ -280,7 +282,7 @@ function compact_warmstart(ws)
     startforms = reduce(hcat, _packform.(firsts[1:nstart]); init=Matrix{UInt16}(undef, N, 0))
     start = Int16.(reduce(hcat, ws.start; init=Matrix{Int}(undef, length(ws.params.warmstart.parts), 0)))
     c = (; nspecies=Int8(N), startforms, start, floor=Int8(ws.floor), witness=Int32(something(ws.witness, 0)),
-         cutoff=ws.cutoff,
+         cutoff=ws.cutoff, parts=ws.params.warmstart.parts,
          merges, edges, expanded=BitVector(ws.expanded), nstructures=_narrow(ws.nstructures),
          nvariants=Int16.(ws.nvariants), lpanomalies=Int32.(findall(==(1), lp)))
     any(>(0), ws.maxsizes) && (c = (; c..., maxsizes=_narrowsize(ws.maxsizes)))
@@ -310,7 +312,8 @@ end
 
 Return the output of `warmstart_designs_target_vmf` from `c`, its `compact_warmstart`, the search having
 been for `targets`, with `params`, if given, as `expand_output` does a search's. It can be the `prior` of a
-full search of `targets`.
+full search of `targets`. `params` lacking the parts, as a run saves them, the keywords alone, get the
+`floor` and `parts` stored in `c`.
 """
 function expand_warmstart(c, targets; params=nothing)
     seed = fully_addressable_designs(targets, UnitSquare)
@@ -337,7 +340,12 @@ function expand_warmstart(c, targets; params=nothing)
            nvariants=Int.(c.nvariants), lpoutcomes=lp,
            maxsizes=hasproperty(c, :maxsizes) ? Int.(c.maxsizes) : zeros(Int, length(firsts)),
            failed=stored_failed(c; vmfs=failedforms))
-    isnothing(params) || (out = (; out..., params))
+    if !isnothing(params)
+        if hasproperty(params, :warmstart) && !hasproperty(params.warmstart, :parts) && hasproperty(c, :parts)
+            params = (; params..., warmstart=(; params.warmstart..., floor=Int(c.floor), parts=c.parts))
+        end
+        out = (; out..., params)
+    end
     return (; out..., start=[Int.(x) for x in eachcol(c.start)], floor=Int(c.floor),
             witness=c.witness == 0 ? nothing : Int(c.witness), cutoff=hasproperty(c, :cutoff) && c.cutoff)
 end

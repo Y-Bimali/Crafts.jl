@@ -6,6 +6,7 @@
 ### - a mirror image's search, carried over from its image's, is what a fresh search of it finds,
 ### - a warm start, whole or cut short by a budget, decodes back to itself, and extending from it gives the
 ###   fresh search,
+### - a class run warm started runs the full search on exactly the pairs its warm starts missed,
 ### - a class run on worker processes is saved as one run on threads is.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
@@ -97,6 +98,36 @@ const NOTIME = k -> !startswith(string(k), "time_")
         half = warmstart_designs_target_vmf(targets, parts, UnitSquare; ps..., witness=false, budget=st[:enumerations] ÷ 2, stats=sb)
         @test st[:enumerations] ÷ 2 <= sb[:enumerations] <= st[:enumerations] && roundtrip(half)
         @test isequal(compact_output(extend_designs_target_vmf(half, targets, UnitSquare; ps...)), FIXTURE["results"][(class, key)])
+    end
+
+    # A class run warm started, from a folder of the fixture's singles: the full searches are of exactly the
+    # pairs whose warm start found no witness, and are the fresh ones; each warm start decodes back to itself.
+    @testset "warm-started class" begin
+        dir = mktempdir()
+        partsdir = joinpath(dir, "parts")
+        path = classfile_in(partsdir, (4,))
+        mkpath(dirname(path))
+        ks = [i for i in classkeys(4) if mirrorkey(4, i) >= i]
+        jldsave(path; results=Dict{Any,Any}(i => FIXTURE["results"][((4,), i)] for i in ks),
+                params=Dict{Any,Any}(i => FIXTURE["params"][((4,), i)] for i in ks),
+                mirrors=Dict{Any,Any}(i => mirrorkey(4, i) for i in classkeys(4) if mirrorkey(4, i) < i))
+        stopfile = joinpath(dir, "STOP")
+        warm = merge(warmstart_family(500, partsdir), (; file=_ -> joinpath(dir, "warm.jld2"), stopfile))
+        full = redirect_stdout(() -> run_warmstarted!(merge(POLYOMINOES, (; file=_ -> joinpath(dir, "full.jld2"), stopfile)),
+                                                      warm, (4, 4)), devnull)
+        ws = load_classfile(joinpath(dir, "warm.jld2"))
+        missed = Set(key for (key, c) in ws["results"] if c.witness == 0)
+        @test !isempty(missed) && length(missed) < length(ws["results"])
+        @test Set(keys(full["results"])) == missed
+        @test all(isequal(c, FIXTURE["results"][((4, 4), key)]) for (key, c) in full["results"])
+        @test full["mirrors"] == Dict(key => source for (key, source) in ws["mirrors"] if source in missed)
+        for (key, c) in ws["results"]
+            ps = ws["params"][key]
+            @test ps.warmstart.budget == 500
+            w = expand_warmstart(c, classtargets(4, 4, key); params=ps)
+            @test isequal(compact_warmstart(w), c)
+            c.witness == 0 || @test nspecies(w.systems[w.witness]) <= w.floor
+        end
     end
 
     @testset "worker processes" begin

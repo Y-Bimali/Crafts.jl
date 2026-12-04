@@ -4,7 +4,9 @@
 ### of `CLASSES`, which a run goes through by default.
 ### The polyominoes of a size are numbered as `one_sided_polyominoes` gives them, a single keyed by its
 ### number and a pair by `(i, j)`, `i < j` for equal sizes. The files are in data/search-trees/polyominoes,
-### see lib/store.jl for what they hold.
+### see lib/store.jl for what they hold; a run with warm starts saves those of the pairs of `n1` and `n2` in
+### pairs-n1-n2-warmstart.jld2 and its full searches, of the targets the warm start found no witness for, in
+### pairs-n1-n2.jld2, see `run_warmstarted!`.
 ###
 ### Loads everything needed to read them, the search included:
 ###     include("scripts/lib/classes/polyominoes.jl")
@@ -22,6 +24,10 @@ const CLASS_SIZES = 4:8
 polypath(parts...) = datapath("search-trees", "polyominoes", parts...)
 classfile(n::Integer) = polypath("singles-$n.jld2")
 classfile(n1::Integer, n2::Integer) = polypath("pairs-$n1-$n2.jld2")
+# The warm starts of a class of pairs, beside its full searches, see `run_warmstarted!`.
+warmstartfile(n1::Integer, n2::Integer) = polypath("pairs-$n1-$n2-warmstart.jld2")
+# The file of a class in the results folder `dir`, as CRAFTS_DATA names one, rather than in DATA_DIR.
+classfile_in(dir, class) = joinpath(dir, relpath(classfile(class...), DATA_DIR))
 
 # The polyominoes of each size and their chiral partners, made once.
 const POLYS = Dict(n => one_sided_polyominoes(n) for n in POLY_SIZES)

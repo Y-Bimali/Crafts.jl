@@ -6,7 +6,9 @@
 ### - `params(class)`: the keywords of `create_designs_target_vmf` its searches run with,
 ### - `label(class)`: its name in the log, and `describe(class, key)`: a key's targets, in reports,
 ### and `stopfile`, a file whose creation stops the run between searches, and optionally `prior(class)`, the
-### file of earlier searches of the class to extend, as `load_classfile` reads it. See lib/classes/polyominoes.jl.
+### file of earlier searches of the class to extend, as `load_classfile` reads it, or `parts(class, key)`, the
+### parts of a warm start of each key rather than a search, see `_warmstart_here` and `run_classes`. See
+### lib/classes/polyominoes.jl.
 ### Several runs can share a data folder, each running its own classes: see `save_whole` and `CRAFTS_STOP`.
 
 using Dates, SHA, Pkg, Distributed
@@ -104,9 +106,10 @@ _gcclock() = (Base.gc_time_ns(), time_ns())
 # One search of `run_class!`, run in the process it is called in: the output to save, with its time,
 # stats and levels, its LP anomalies, its number of systems, its lowest species and the process's `_gcclock`.
 # `prior`, if not `nothing`, is the `result` and `params` of an earlier search of the targets, which this one
-# extends. A call from the main process runs as a task tied to the interactive thread, so the search is
-# spawned on the others.
-_search(targets, ps, prior=nothing) = fetch(Threads.@spawn _search_here(targets, ps, prior))
+# extends; `parts`, if not `nothing`, makes it a warm start, see `_warmstart_here`. A call from the main
+# process runs as a task tied to the interactive thread, so the search is spawned on the others.
+_search(targets, ps, prior=nothing, parts=nothing) =
+    fetch(Threads.@spawn isnothing(parts) ? _search_here(targets, ps, prior) : _warmstart_here(targets, ps, parts))
 function _search_here(targets, ps, prior)
     st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
     t = @elapsed begin
@@ -116,6 +119,33 @@ function _search_here(targets, ps, prior)
     end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
             nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), gc=_gcclock())
+end
+
+# The class files the parts of warm starts are read from, by path, each read once per process.
+const _PARTFILES = Dict{String,Any}()
+const _PARTFILES_LOCK = ReentrantLock()
+_partfile(path) = lock(() -> get!(() -> load_classfile(path), _PARTFILES, path), _PARTFILES_LOCK)
+
+# A warm start of `run_class!`, as `_search_here` runs a search, see `warmstart_designs_target_vmf`: `ps`
+# are its keywords, those of the warm start itself in `ps.warmstart`, and `parts` its parts, each a named
+# tuple of its `targets`, positions in `targets`, and where its search is: the class `file`, the `key` in it,
+# and `targetsof`, a `Dict` of the targets of that key and of its mirror image, see `search_result`. Its
+# `time` is the warm start's alone, reading the parts, `time_parts` in its stats, aside. Its `note`, for the
+# log, says whether it found a witness.
+function _warmstart_here(targets, ps, parts)
+    st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
+    st[:time_parts] = @elapsed outs = map(parts) do p
+        out = search_result(_partfile(p.file), p.key, k -> p.targetsof[k])
+        isnothing(out) && error("$(p.file) has no search of $(p.key)")
+        (; p.targets, out)
+    end
+    kw = Base.structdiff(ps, NamedTuple{(:warmstart,)})
+    t = @elapsed ws = warmstart_designs_target_vmf(targets, outs, UnitSquare; kw..., ps.warmstart..., stats=st,
+                                                  levels=lv, report=a -> push!(anomalies, a))
+    note = isnothing(ws.witness) ? "no witness$(ws.cutoff ? ", budget spent" : "")" : "witness, floor $(ws.floor)"
+    return (; result=compact_warmstart(ws), time=t, stats=st, levels=level_matrix(lv), anomalies,
+            nsystems=length(ws.systems), lowest=isempty(ws.systems) ? 0 : minimum(nspecies, ws.systems), note,
+            gc=_gcclock())
 end
 
 # The share of `(gc, clock)` spent in garbage collection since `(gc0, clock0)`.
@@ -155,7 +185,8 @@ processes if there are any, see `start_workers`, and otherwise on this one. The 
 `saveevery` seconds and when it ends, see `save_whole`. A target already in the file is skipped, so a run
 stopped picks up where it left off; the file's searches must all have run with `family.params(class)`.
 With `family.prior`, each search extends the target's search in the prior file, which must have one, see
-`extend_designs_target_vmf`. Ctrl-C, or creating `family.stopfile` or the file CRAFTS_STOP names, stops the
+`extend_designs_target_vmf`. With `family.parts`, each is a warm start instead, see `_warmstart_here`, its
+results compact as `compact_warmstart` makes them. Ctrl-C, or creating `family.stopfile` or the file CRAFTS_STOP names, stops the
 run once the searches under way finish, after saving. Runs sharing a data folder must not run the same class.
 
 An LP anomaly points to a bug or a failed solve, so each is printed in full when its search ends, in a
@@ -198,6 +229,8 @@ function run_class!(family, class; saveevery=300)
     done, elapsed, lastsave, start = Threads.Atomic{Int}(0), Threads.Atomic{Float64}(0.0), Ref(time()), time()
 
     prior = hasproperty(family, :prior) ? family.prior(class) : nothing
+    haswarm = hasproperty(family, :parts)
+    haswarm && !isnothing(prior) && error("$label: a family has `parts` or `prior`, not both")
     function priorof(key)
         isnothing(prior) && return nothing
         haskey(prior["results"], key) || error("$label: the prior searches have none of $key")
@@ -212,8 +245,9 @@ function run_class!(family, class; saveevery=300)
         for key in jobs
             (stop[] || _stoprequested(family)) && (stop[] = true; break)
             targets, pr = family.targets(class, key), priorof(key)
+            pa = haswarm ? family.parts(class, key) : nothing
             s = try
-                pid == myid() ? _search(targets, ps, pr) : remotecall_fetch(_search, pid, targets, ps, pr)
+                pid == myid() ? _search(targets, ps, pr, pa) : remotecall_fetch(_search, pid, targets, ps, pr, pa)
             catch e
                 # A worker failed, was interrupted or was killed: stop, saving the searches done.
                 (e isa ProcessExitedException || e isa RemoteException) || rethrow()
@@ -238,7 +272,7 @@ function run_class!(family, class; saveevery=300)
                 gclast[pid] = s.gc
                 remaining = (time() - start) / k * (length(todo) - k)
                 println("[$label $k/$(length(todo))] $key: $(_seconds(s.time)), $(s.nsystems) systems, ",
-                        "lowest $(s.lowest) species; enumerating $(_seconds(get(s.stats, :time_enumerating, 0.0))), ",
+                        "lowest $(s.lowest) species", haswarm ? ", $(s.note)" : "", "; enumerating $(_seconds(get(s.stats, :time_enumerating, 0.0))), ",
                         "hull $(_seconds(get(s.stats, :time_hull, 0.0))); GC $(round(Int, 100_gcshare(gc0[pid], s.gc)))%",
                         length(pids) > 1 ? " on worker $pid" : "", "; class done in ~$(_seconds(remaining))",
                         get(s.stats, :lpanomalies, 0) > 0 ? "; !!! $(s.stats[:lpanomalies]) LP ANOMALIES" : "")
@@ -284,17 +318,43 @@ function run_class!(family, class; saveevery=300)
 end
 
 """
-    run_classes(family, classes)
+    run_warmstarted!(family, warmstart, class)
+
+Run `class` in two phases: the warm start of every target, `run_class!` of `warmstart`, a family with
+`parts`, its own file and its own params, then the full search, `run_class!` of `family`, of only the
+targets whose warm start found no witness, those of a target linked to its mirror image being its image's.
+A target with a witness thus has no full search, and the full search's file is a class file like any other,
+of those targets alone. Returns that file as `load_classfile` reads it.
+"""
+function run_warmstarted!(family, warmstart, class)
+    label = family.label(class)
+    ws = run_class!(warmstart, class)
+    allkeys = family.keys(class)
+    sourceof(key) = get(ws["mirrors"], key, key)
+    unsearched = [key for key in allkeys if !haskey(ws["results"], sourceof(key))]
+    isempty(unsearched) || error("$label: $(length(unsearched)) targets have no warm start, $(first(unsearched)) first")
+    missed = [key for key in allkeys if ws["results"][sourceof(key)].witness == 0]
+    nws = count(key -> sourceof(key) == key, allkeys)
+    nmissed = count(key -> sourceof(key) == key, missed)
+    println("\n=== $label: the warm start found a witness for $(nws - nmissed) of $nws targets searched; ",
+            "the full search for the other $nmissed")
+    flush(stdout)
+    return run_class!(merge(family, (; keys=_ -> missed)), class)
+end
+
+"""
+    run_classes(family, classes; warmstart=nothing)
 
 Run each class of `classes` of `family` in turn, see `run_class!`, until all are done or the run is
-stopped.
+stopped. With `warmstart`, a family, each class runs warm started, see `run_warmstarted!`.
 """
-function run_classes(family, classes)
+function run_classes(family, classes; warmstart=nothing)
     # Run from the terminal, Julia would otherwise quit at Ctrl-C rather than let the class be saved.
     isinteractive() || Base.exit_on_sigint(false)
     start = time()
     try
-        foreach(class -> run_class!(family, class), classes)
+        foreach(class -> isnothing(warmstart) ? run_class!(family, class) : run_warmstarted!(family, warmstart, class),
+                classes)
     catch e
         e isa InterruptException || rethrow()
         println("Stopped after $(_seconds(time() - start)).")

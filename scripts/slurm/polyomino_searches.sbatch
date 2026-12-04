@@ -7,6 +7,9 @@
 # the same command again resumes: the searches already saved are skipped. With many threads, add procs=N to
 # split them among N Julia processes, about one per 16 threads, as in procs=8 on 128: in a single process,
 # garbage collection stalls every thread at once, and on 128 threads kept them a quarter busy.
+# Pairs warm started from a folder of singles' results, the full search only where the warm start misses:
+#     CRAFTS_DATA=$HOME/crafts-runs/pairs-ws-8k sbatch scripts/slurm/polyomino_searches.sbatch \
+#         maxsize=100 maxpolys=8000 warmstart=500 parts=$HOME/crafts-runs/singles-ext procs=2 4-7
 #
 # Half an hour before the time limit the job creates its own stop file, STOP-<job id>, so that the searches
 # under way finish and the class is saved. Create it yourself to stop that job early, or STOP to stop every

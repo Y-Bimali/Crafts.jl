@@ -18,7 +18,11 @@
 ### `extend_designs_target_vmf`, for a run whose searches keep a superset of what those kept, as with
 ### `ties=keep` from `ties=break`, or a larger greed or maxpolys. With it, `lowest=A-B` runs only the
 ### searches whose search in FOLDER, or its mirror image's, found a system of A to B species at fewest, `A-`
-### or `-B` leaving that end open, as in `lowest=4-`. Defining `RUN = false` before including this file only
+### or `-B` leaving that end open, as in `lowest=4-`. `warmstart=B parts=FOLDER` runs each class of pairs
+### warm started, see `run_warmstarted!`: a warm start of every pair from the searches of its two polyominoes
+### in the singles' files of FOLDER, `:cross`, best first, stopping at a witness or after B enumerations
+### (`nothing` for no budget), saved to pairs-n1-n2-warmstart.jld2, then the full search of only the pairs it
+### found no witness for, to pairs-n1-n2.jld2. Defining `RUN = false` before including this file only
 ### defines everything. See scripts/slurm for running on a cluster.
 
 include("../lib/classes/polyominoes.jl")
@@ -31,7 +35,7 @@ global_logger(ConsoleLogger(stderr, Logging.Error))
 # searches it extends, if any, and its classes.
 function _parseargs(args)
     sets = [Symbol(name) => value for (name, value) in (split(a, '='; limit=2) for a in args if occursin('=', a))]
-    procs, prior, lowest = 1, nothing, nothing
+    procs, prior, lowest, budget, parts = 1, nothing, nothing, false, nothing
     overrides = Pair{Symbol,Any}[]
     for (name, value) in sets
         if name == :procs
@@ -39,6 +43,11 @@ function _parseargs(args)
         elseif name == :prior
             isdir(value) || throw(ArgumentError("prior=$value is not a folder"))
             prior = abspath(value)
+        elseif name == :parts
+            isdir(value) || throw(ArgumentError("parts=$value is not a folder"))
+            parts = abspath(value)
+        elseif name == :warmstart
+            budget = value == "nothing" ? nothing : parse(Int, value)
         elseif name == :lowest
             a, b = occursin('-', value) ? split(value, '-'; limit=2) : (value, value)
             lowest = (isempty(a) ? 0 : parse(Int, a)):(isempty(b) ? typemax(Int) : parse(Int, b))
@@ -48,21 +57,54 @@ function _parseargs(args)
         elseif name in (:maxsize, :maxpolys, :greed)
             push!(overrides, name => (value == "nothing" ? nothing : parse(Int, value)))
         else
-            throw(ArgumentError("only maxsize, maxpolys, greed, ties, procs, prior and lowest can be set, not $name"))
+            throw(ArgumentError("only maxsize, maxpolys, greed, ties, procs, prior, lowest, warmstart and parts " *
+                                "can be set, not $name"))
         end
     end
     isnothing(lowest) || !isnothing(prior) || throw(ArgumentError("lowest= needs prior="))
+    # `budget` false: no warm start.
+    warm = budget !== false
+    warm == !isnothing(parts) || throw(ArgumentError("warmstart= and parts= go together"))
+    warm && !isnothing(prior) && throw(ArgumentError("warmstart= cannot extend a prior= run"))
     classes = parseclass.(filter(a -> !occursin('=', a), args))
-    return NamedTuple(overrides), procs, prior, lowest, isempty(classes) ? CLASSES : classes
+    isempty(classes) && (classes = CLASSES)
+    warm && any(c -> length(c) == 1, classes) && throw(ArgumentError("warmstart= runs pairs only: name them"))
+    return NamedTuple(overrides), procs, prior, lowest, budget, parts, classes
 end
-const OVERRIDES, PROCS, PRIOR, LOWEST, ARG_CLASSES = _parseargs(ARGS)
+const OVERRIDES, PROCS, PRIOR, LOWEST, BUDGET, PARTS, ARG_CLASSES = _parseargs(ARGS)
 
 const POLY_SINGLES = merge((; maxsize=50, maxpolys=4000, greed=nothing, greedmode=:level, enable_rotations=true), OVERRIDES)
 const POLY_PAIRS = merge((; maxsize=50, maxpolys=4000, greed=5, greedmode=:parent, enable_rotations=true, ties=:keep), OVERRIDES)
 const POLYOMINOES = polyomino_family(class -> length(class) == 1 ? POLY_SINGLES : POLY_PAIRS)
 
 # The class's file in the results folder `dir`, as `load_classfile` reads it, for `prior=`.
-priorclass(dir, class) = load_classfile(joinpath(dir, relpath(classfile(class...), DATA_DIR)))
+priorclass(dir, class) = load_classfile(classfile_in(dir, class))
+
+# The warm starts of the pairs of a run with `warmstart=` and `parts=`: their keywords are those of the full
+# search, `POLY_PAIRS`, and `warmstart`, those of the warm start itself, its budget `budget`.
+warmstart_family(budget, dir) =
+    merge(POLYOMINOES, (; file=class -> warmstartfile(class...),
+                          params=class -> (; POLY_PAIRS..., warmstart=(; merges=:cross, witness=true, order=:best, budget)),
+                          parts=(class, key) -> pairparts(dir, class, key)))
+
+# The parts of the warm start of the pair `key` of `class`: each polyomino's search as a single target, in
+# the singles' files of `dir`, see `_warmstart_here`.
+function pairparts(dir, class, key)
+    part(t, n, i) = (; targets=[t], file=classfile_in(dir, (n,)), key=i,
+                       targetsof=Dict(k => classtargets(n, k) for k in (i, mirrorkey(n, i))))
+    return [part(t, class[t], key[t]) for t in 1:2]
+end
+
+# Check, before running, that the singles' files of `dir` have a search of every polyomino in `classes`.
+function checkparts(dir, classes)
+    for n in unique(n for class in classes for n in class)
+        path = classfile_in(dir, (n,))
+        isfile(path) || error("parts=$dir has no $(relpath(path, dir))")
+        saved = load_classfile(path)
+        lacking = [i for i in classkeys(n) if !haskey(saved["results"], get(saved["mirrors"], i, i))]
+        isempty(lacking) || error("$path has no search of $(length(lacking)) singles, $(first(lacking)) first")
+    end
+end
 
 # The fewest species of a system in each search of a class file, `saved`, by key, read from its levels.
 function lowest_by_key(saved)
@@ -78,9 +120,15 @@ function lowestkeys(dir, class, range)
     return [key for key in classkeys(class...) if lows[min(key, mirrorkey(class..., key))] in range]
 end
 
-function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST)
+function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST, budget=BUDGET, parts=PARTS)
     println("Singles: $POLY_SINGLES\nPairs: $POLY_PAIRS\nData: $DATA_DIR")
     isnothing(prior) || println("Extending the searches in $prior")
+    warmstart = isnothing(parts) ? nothing : warmstart_family(budget, parts)
+    if !isnothing(warmstart)
+        checkparts(parts, classes)
+        println("Warm started from the singles in $parts, with a budget of ",
+                isnothing(budget) ? "no limit" : "$budget enumerations")
+    end
     family = isnothing(prior) ? POLYOMINOES : merge(POLYOMINOES, (; prior=class -> priorclass(prior, class)))
     if !isnothing(lowest)
         a, b = first(lowest), last(lowest)
@@ -93,7 +141,7 @@ function run_all(classes=ARG_CLASSES; procs=PROCS, prior=PRIOR, lowest=LOWEST)
         println("Searches on $(nworkers()) processes of $(remotecall_fetch(Threads.nthreads, first(workers()))) threads")
     end
     save_whole(polypath("polyominoes.jld2"); matrices=POLYS, partners=PARTNERS)
-    run_classes(family, classes)
+    run_classes(family, classes; warmstart)
 end
 
 (@isdefined(RUN) && !RUN) || run_all()
