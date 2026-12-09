@@ -388,11 +388,10 @@ function carry_search(out, sources::AbstractVector{<:Polyform}, targets::Abstrac
     f = out.failed
     failed = (vmfs=[apply_symmetry(g, v) for v in f.vmfs], reasons=copy(f.reasons), nstructures=copy(f.nstructures),
               maxsizes=copy(f.maxsizes), lpoutcomes=copy(f.lpoutcomes))
-    carried = (; systems, network=copy(out.network), vmfs, verdicts=copy(out.verdicts),
-               nstructures=copy(out.nstructures), maxsizes=copy(out.maxsizes), expanded=copy(out.expanded),
-               nvariants=copy(out.nvariants), lpoutcomes=copy(out.lpoutcomes), failed)
-    hasproperty(out, :params) && (carried = (; carried..., params=out.params))
-    return carried
+    # Merged into `out`, so the fields keep its order and the result its type, as code compiled for it expects.
+    return merge(out, (; systems, network=copy(out.network), vmfs, verdicts=copy(out.verdicts),
+                       nstructures=copy(out.nstructures), maxsizes=copy(out.maxsizes), expanded=copy(out.expanded),
+                       nvariants=copy(out.nvariants), lpoutcomes=copy(out.lpoutcomes), failed))
 end
 
 # A search's per-level counts as a matrix, rows in the order of `LEVEL_KEYS`, a count it lacks 0.
