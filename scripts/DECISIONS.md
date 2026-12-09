@@ -97,40 +97,9 @@ the first's mirrored (`carry_search`), every system the mirror image of the firs
 does not change under mirroring, this is what a search of the mirror image would find, up to the order
 of the systems.
 
-## Several processes on many threads
+## Running on a cluster
 
-Julia pauses every thread of a process for each garbage collection. Run as one process on a 128-thread
-node (pairs 4-4 to 4-6 without greed, maxpolys 8000, job 3313803), the searches kept the threads only a
-quarter busy (25.5% CPU efficiency), though more than 128 searches' worth of work was waiting for the first
-3 hours, and each search took about 3 times as long as on a laptop with 8 threads; the heap reached 258 GB.
-So `run_class!` can run its searches on worker processes (`procs=N`, `start_workers`), each with its own
-heap and collector, one search per thread as before, results saved by the main process. Each worker has
-an interactive thread the searches never run on, which receives them and returns their results: without
-it, a search holding the thread that does this held back every result and new search of its process, and
-pairs 4-5 took 68 rather than 27 minutes.
-
-On a laptop with 16 threads (pairs 4-5 without greed, maxpolys 8000), the searches' summed time fell from
-4.56 h on one process to 3.33 h on 2 of 8 threads, and GC from 20% to 18% of the time; 4 processes of 4
-gave 2.62 h and 13%, but ran before the interactive thread was added. The class's time is set by its
-slowest search, about 27 minutes in each, so the runs took 29.1, 26.6 and 27.6 minutes. One process per 16
-threads is a guess from these runs and has to be checked on the cluster.
-
-A Slurm array of single-threaded tasks, each running a chunk of a class into its own file
-(`chunk_family`, `merge_chunks!`), goes further: the searches share nothing but the results folder, so
-nothing is gained by running them in one process, and each task has a heap of its own. Every `n`th key of
-the class goes to a chunk, so that neighboring keys, which cost alike, spread over the chunks. A warm-started
-class runs both its phases in each chunk, since whether a target's warm start misses depends on it alone.
-A large one runs better in two arrays, one per phase (`phase=warm`, `phase=full`, `missed_family`), merged
-in between. The warm starts gain little from threads, best first (1.4 times on 8 threads, 4-7 (4, 8),
-laptop), and a full search much (4.7 times), but in one array a task of several threads would leave most
-of them idle through its few warm starts, one per thread, waiting on the slowest. So the warm starts run
-on one thread per task and the full searches on several, one at a time (`searches=1`). The full searches
-go to the chunks costliest first, as predicted by the enumerations of the two singles' searches
-(`paircost`), so that each chunk gets a share of the slow ones and runs them first rather than ending on
-one: over the full searches of 6-6 and 5-6 and the misses of 4-7, the predicted costliest fifth held about
-45% of the time, against 49-54% for the costliest fifth by time.
-A task must have the memory of its largest search, where threads in one process share theirs, so each
-search's line in the log gives its process's peak memory.
+How runs are split into stages, chunks and Slurm jobs, and why, is in [slurm/README.md](slurm/README.md).
 
 ## Warm start: `:cross`, best-first, with a budget
 

@@ -1,30 +1,23 @@
-### The polyomino searches: every one-sided polyomino of 4 to 8 cells as a single target, and every pair of
+### The polyomino searches: every one-sided polyomino of 4 to 9 cells as a single target, and every pair of
 ### two distinct ones, a class being the singles of one size, `(n,)`, or the pairs of two, `(n1, n2)`.
-### Polyominoes of 9 cells are there too, for classes named on purpose, as the singles `(9,)`, but are left out
-### of `CLASSES`, which a run goes through by default.
 ### The polyominoes of a size are numbered as `one_sided_polyominoes` gives them, a single keyed by its
 ### number and a pair by `(i, j)`, `i < j` for equal sizes. The files are in data/search-trees/polyominoes,
-### see lib/store.jl for what they hold; a run with warm starts saves those of the pairs of `n1` and `n2` in
-### pairs-n1-n2-warmstart.jld2 and its full searches, of the targets the warm start found no witness for, in
-### pairs-n1-n2.jld2, see `run_warmstarted!`.
+### see lib/store.jl for what they hold; the warm starts of the pairs of `n1` and `n2` are in
+### pairs-n1-n2-warmstart.jld2 and the full searches, of the pairs the warm start found no witness for, in
+### pairs-n1-n2.jld2. The entries of a run's stages are made here, see lib/stages.jl and the run/A_*.jl files.
 ###
-### Loads everything needed to read them, the search included:
+### Loads everything needed to read them, lib/core.jl:
 ###     include("scripts/lib/classes/polyominoes.jl")
 ###     saved = load_class(5, 6); out = result(saved, (5, 6), (2, 2))
 
-include("../paths.jl")
-include("../targets.jl")
-include("../search.jl")
-include("../store.jl")
+include("../core.jl")
 
 const POLY_SIZES = 4:9
-# The sizes of the classes run by default: 9 only when named.
-const CLASS_SIZES = 4:8
 
 polypath(parts...) = datapath("search-trees", "polyominoes", parts...)
 classfile(n::Integer) = polypath("singles-$n.jld2")
 classfile(n1::Integer, n2::Integer) = polypath("pairs-$n1-$n2.jld2")
-# The warm starts of a class of pairs, beside its full searches, see `run_warmstarted!`.
+# The warm starts of a class of pairs, beside its full searches.
 warmstartfile(n1::Integer, n2::Integer) = polypath("pairs-$n1-$n2-warmstart.jld2")
 # The file of a class in the results folder `dir`, as CRAFTS_DATA names one, rather than in DATA_DIR.
 classfile_in(dir, class) = joinpath(dir, relpath(classfile(class...), DATA_DIR))
@@ -33,10 +26,6 @@ classfile_in(dir, class) = joinpath(dir, relpath(classfile(class...), DATA_DIR))
 const POLYS = Dict(n => one_sided_polyominoes(n) for n in POLY_SIZES)
 const PARTNERS = Dict(n => chiral_partners(POLYS[n]) for n in POLY_SIZES)
 polyform(n, i) = polyform_from_matrix(POLYS[n][i], UnitSquare)
-
-# The classes run by default, in the order they run: the singles, the pairs of equal sizes, then the others.
-const CLASSES = [[(n,) for n in CLASS_SIZES]; [(n, n) for n in CLASS_SIZES];
-                 sort!([(a, b) for a in CLASS_SIZES for b in CLASS_SIZES if a < b]; by=c -> (sum(c), c[1]))]
 
 # Every key of a class, in order, and the key of each one's mirror image.
 classkeys(n::Integer) = collect(eachindex(POLYS[n]))
@@ -50,21 +39,72 @@ end
 classtargets(n::Integer, i) = [polyform(n, i)]
 classtargets(n1::Integer, n2::Integer, (i, j)) = [polyform(n1, i), polyform(n2, j)]
 
-# A class's name, like "pairs 5-6", and as named on the command line, like `5` or `5-6`.
+# A class's name, like "pairs 5-6", and as written in a run's settings, like `5` or `5-6`.
 classlabel(class) = length(class) == 1 ? "singles $(class[1])" : "pairs $(class[1])-$(class[2])"
 parseclass(arg) = Tuple(parse.(Int, split(arg, "-")))
 
-"""
-    polyomino_family(params)
+# The keywords of the searches by default, of the singles and of the pairs: a run's A changes them with
+# `search_params`, as the run's settings say.
+const SINGLES_PARAMS = (; maxsize=50, maxpolys=4000, greed=nothing, greedmode=:level, enable_rotations=true)
+const PAIRS_PARAMS = (; maxsize=50, maxpolys=4000, greed=5, greedmode=:parent, enable_rotations=true, ties=:keep)
+class_params(class) = length(class) == 1 ? SINGLES_PARAMS : PAIRS_PARAMS
 
-Return the polyominoes as a family of `run_class!` of lib/runclasses.jl, its searches run with
-`params(class)`.
+# The keywords of the warm starts of pairs searched with `params`, stopping at a witness or after `budget`
+# enumerations, `nothing` for no limit, see `warmstart_entry`.
+warm_params(params, budget) = (; params..., warmstart=(; merges=:cross, witness=true, order=:best, budget))
+
+# Where the search of the single `i` of `n` cells is, in the singles' file of the results folder `dir`, as an
+# entry's `parts` and `prior` give a search, see `load_search`: the file, the key, and the targets of it and
+# of its mirror image.
+singleref(dir, n, i) = (; file=classfile_in(dir, (n,)), key=i, targetsof=Dict(k => [POLYS[n][k]] for k in (i, mirrorkey(n, i))))
+
+# The class's keys linked to their mirror images, the key of each linked to the one it is linked to: of a
+# target and its mirror image, the one whose key comes first is searched.
+classmirrors(class) = Dict{Any,Any}(key => mirrorkey(class..., key) for key in classkeys(class...)
+                                    if mirrorkey(class..., key) < key)
+
 """
-polyomino_family(params) =
-    (; file=class -> classfile(class...), keys=class -> classkeys(class...),
-       mirrorkey=(class, key) -> mirrorkey(class..., key), targets=(class, key) -> classtargets(class..., key),
-       params, label=classlabel, stopfile=polypath("STOP"),
-       describe=(class, key) -> join((repr(POLYS[length(class) == 1 ? class[1] : class[t]][i]) for (t, i) in enumerate(key)), " and "))
+    single_entries(n)
+
+Return the entries of the searches of the singles of `n` cells, one per polyomino not linked to its mirror
+image, see `classmirrors`, and those links, for `write_targets`.
+"""
+function single_entries(n)
+    mirrors = classmirrors((n,))
+    return [(; key=i, targets=[POLYS[n][i]]) for i in classkeys(n) if !haskey(mirrors, i)], mirrors
+end
+
+"""
+    pair_entries(n1, n2; singles=nothing)
+
+Return the entries of the searches of the pairs of `n1` and `n2` cells, one per pair not linked to its
+mirror image, see `classmirrors`, and those links, for `write_targets`. With `singles`, a results folder,
+each entry also has the `parts` of its warm start, see `warmstart_entry`, the searches of its two
+polyominoes in the singles' files there, which must have them all, and the predicted `cost` of its full
+search, the enumerations of those two searches added, summed over their levels: over the full searches of
+6-6, 5-6 and the misses of 4-7, its rank correlates with their time's at 0.61 to 0.67, and the fifth it
+ranks costliest holds about 45% of their time, the costliest fifth by time 49-54%.
+"""
+function pair_entries(n1, n2; singles=nothing)
+    class = (n1, n2)
+    mirrors = classmirrors(class)
+    sources = [key for key in classkeys(class...) if !haskey(mirrors, key)]
+    targets(key) = [POLYS[n1][key[1]], POLYS[n2][key[2]]]
+    isnothing(singles) && return [(; key, targets=targets(key)) for key in sources], mirrors
+    enumerations = Dict(map(unique(class)) do n
+        path = classfile_in(singles, (n,))
+        isfile(path) || error("$singles has no $(relpath(path, singles))")
+        saved = load_classfile(path)
+        lacking = [i for i in classkeys(n) if !haskey(saved["results"], get(saved["mirrors"], i, i))]
+        isempty(lacking) || error("$path has no search of $(length(lacking)) singles, $(first(lacking)) first")
+        row = findfirst(==("enumerations"), saved["levelkeys"])
+        n => Dict(i => sum(saved["levels"][get(saved["mirrors"], i, i)][row, :]) for i in classkeys(n))
+    end)
+    part(t, key) = (; positions=[t], singleref(singles, class[t], key[t])...)
+    entries = [(; key, targets=targets(key), parts=[part(1, key), part(2, key)],
+                  cost=enumerations[n1][key[1]] + enumerations[n2][key[2]]) for key in sources]
+    return entries, mirrors
+end
 
 """
     load_class(class...)

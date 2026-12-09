@@ -1,0 +1,127 @@
+### What one search of a run is: the functions `run_chunk` runs on each entry, `search_entry` and
+### `warmstart_entry`, and `warmup`, which runs one first so that the searches' times are not the
+### compiling's. Another kind of search, as warm starts of triples from pairs, is another function here, of
+### an entry and the stage's keywords, returning what these do, with a `warmup` method if the default's
+### entry does not suit it.
+###
+### An entry is a named tuple of the `key` of its search, its `targets` as matrices, as `polyform_from_matrix`
+### takes them, and optionally, as a run needs them: `parts`, for a warm start, see `warmstart_entry`;
+### `prior`, a search to extend, see `search_entry`; `cost`, the predicted cost of its search, which
+### `chunk_targets` orders by. A search elsewhere, as `parts` and `prior` give it, is a named tuple of the
+### class `file` it is in, its `key` there, and `targetsof`, a `Dict` of the targets, as matrices, of that
+### key and of its mirror image's, see `load_search`.
+###
+### Needs lib/core.jl loaded.
+
+
+# The class files searches are read from, each read once.
+const _SEARCHFILES = Dict{String,Any}()
+_searchfile(path) = get!(() -> load_classfile(path), _SEARCHFILES, path)
+_polyforms(matrices) = [polyform_from_matrix(m, UnitSquare) for m in matrices]
+
+"""
+    load_search(ref)
+
+The output of the search `ref` gives, see the top of this file, as `search_result` reads it, with its params,
+or `ref.out` itself, for a search made here rather than read, as `warmup` makes a prior.
+"""
+function load_search(ref)
+    hasproperty(ref, :out) && return ref.out
+    out = search_result(_searchfile(ref.file), ref.key, k -> _polyforms(ref.targetsof[k]))
+    isnothing(out) && error("$(ref.file) has no search of $(ref.key)")
+    return out
+end
+
+"""
+    search_entry(entry, params)
+
+The full search of `entry` with the keywords `params`, see `create_designs_target_vmf`, extending its
+`prior`, if it has one, see `extend_designs_target_vmf`: for a run whose searches keep a superset of what
+the prior's kept, as with a larger greed, maxsize or maxpolys, or `ties=:keep` from `ties=:break`. Returns
+the compact output, its time, stats and levels, its LP anomalies, its number of systems and lowest species.
+"""
+function search_entry(entry, params)
+    st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
+    t = @elapsed begin
+        prior = hasproperty(entry, :prior) ? load_search(entry.prior) : nothing
+        out = create_designs_target_vmf(_polyforms(entry.targets), UnitSquare; params..., stats=st, levels=lv,
+                                        report=a -> push!(anomalies, a), prior)
+    end
+    return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
+            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), note="")
+end
+
+"""
+    warmstart_entry(entry, params)
+
+The warm start of `entry` from its `parts`, see `warmstart_designs_target_vmf`, each part a search, see the
+top of this file, with the `positions` of its targets among the entry's: `params` are its keywords, those
+of the warm start itself in `params.warmstart`. Returns what `search_entry` does, its time the warm start's
+alone, reading the parts, `time_parts` in its stats, aside, and a `note` of whether it found a witness.
+"""
+function warmstart_entry(entry, params)
+    st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
+    st[:time_parts] = @elapsed outs = [(; targets=p.positions, out=load_search(p)) for p in entry.parts]
+    kw = Base.structdiff(params, NamedTuple{(:warmstart,)})
+    t = @elapsed ws = warmstart_designs_target_vmf(_polyforms(entry.targets), outs, UnitSquare; kw...,
+                                                  params.warmstart..., stats=st, levels=lv,
+                                                  report=a -> push!(anomalies, a))
+    note = isnothing(ws.witness) ? "no witness$(ws.cutoff ? ", budget spent" : "")" : "witness, floor $(ws.floor)"
+    return (; result=compact_warmstart(ws), time=t, stats=st, levels=level_matrix(lv), anomalies,
+            nsystems=length(ws.systems), lowest=isempty(ws.systems) ? 0 : minimum(nspecies, ws.systems), note)
+end
+
+
+# ------ Warming up
+
+# The targets of `warmup`'s entries, as matrices: the I and O tetrominoes, whose pair searches in well under a
+# second once compiled, and the T for a third, untried. Smaller ones, a domino and trominoes, left more of
+# the compiling to the first warm start of pairs 4-4, 0.4 s rather than 0.1 s.
+const _WARMUP_TARGETS = [[1 1 1 1], [1 1; 1 1], [1 1 1; 0 1 0]]
+
+# The keywords the search `ref` gives was made with.
+function _savedparams(ref)
+    saved = _searchfile(ref.file)
+    return saved["params"][get(saved["mirrors"], ref.key, ref.key)]
+end
+
+# A search of `targets` with the keywords `params`, made here, as `load_search` would read it from a file.
+function _madesearch(targets, params)
+    ts = _polyforms(targets)
+    out = create_designs_target_vmf(ts, UnitSquare; params...)
+    return (; out=expand_output(compact_output(out), ts; params))
+end
+
+"""
+    warmup(search, entry, params)
+
+Run `search` once, with `params`, on an entry like `entry` but of small tetrominoes, its parts and
+prior, if it has them, searched here with the keywords of `entry`'s, and throw the result away: a fresh
+process compiles the code of the searches in its first one, some seconds, which would count in that
+search's time. Returns the time it took, or `nothing`, with a line saying why, if it failed.
+"""
+function warmup(search, entry, params)
+    k = length(entry.targets)
+    k <= length(_WARMUP_TARGETS) || return _warmupfailed("no tiny entry of $k targets")
+    targets = _WARMUP_TARGETS[1:k]
+    tiny = (; key=:warmup, targets)
+    if hasproperty(entry, :parts)
+        parts = [(; positions=p.positions, _madesearch(targets[p.positions], _savedparams(p))...) for p in entry.parts]
+        tiny = (; tiny..., parts)
+    end
+    hasproperty(entry, :prior) && (tiny = (; tiny..., prior=_madesearch(targets, _savedparams(entry.prior))))
+    return _warmup(() -> search(tiny, params))
+end
+
+function _warmup(f)
+    try
+        return @elapsed f()
+    catch err
+        return _warmupfailed(sprint(showerror, err))
+    end
+end
+
+function _warmupfailed(why)
+    println("    warm-up failed, so the first search's time includes compiling: ", why)
+    return nothing
+end

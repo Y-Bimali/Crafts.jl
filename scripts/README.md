@@ -1,7 +1,8 @@
 # Scripts
 
 The search for binding rules under which target structures stay designable, the polyomino searches run with
-it, and plots of their results. Why things are done the way they are is in [DECISIONS.md](DECISIONS.md).
+it, and plots of their results. Why things are done the way they are is in [DECISIONS.md](DECISIONS.md);
+running on a Slurm cluster, in [slurm/README.md](slurm/README.md).
 
 ## Environments
 
@@ -24,78 +25,51 @@ variables `CRAFTS_DATA` and `CRAFTS_FIGS` put them elsewhere.
 
 ```
 lib/
-  search.jl             loads the search; include this one
+  core.jl               loads paths, targets, the search and the store: what every script needs
+  search.jl             loads the search
   search/enumeration.jl   bounded check, structure enumeration, designable hull LP
   search/forms.jl         seed, target layouts, implied structures, target symmetries
   search/vmfsearch.jl     the search: verdicts, records, pruning, greed, extending a prior search
   search/warmstart.jl     the warm-started search, from searches for a partition of the targets
   store.jl              compact storage of a search's output, and class files of searches
-  runclasses.jl         running a family's classes of searches: threads, saving, resuming, stopping
-  classes/polyominoes.jl  the polyomino family: targets, keys, files; loads all of the above
+  stages.jl             the stages of a run: targets, chunks, searching a chunk, merging; provenance
+  entries.jl            one search of a run: the full search, the warm start, the warm-up; stages.jl loads it
+  classes/polyominoes.jl  the polyominoes: targets, keys, files, default keywords, a run's entries;
+                          loads core.jl
   targets.jl            loads the targets/ files
   targets/              named shapes (SQMATS, TRMATS), one-sided polyominoes, polyforms from matrices
   paths.jl              where data and figures go
   analysis/hasse.jl     designability Hasse diagrams (needs Oscar)
   analysis/geometry.jl  a polyomino's bonds, loops, symmetry and orbits (needs targets.jl)
   plotting/             tree, species-table, multiplicity-grid, binding-rule and Hasse plots
-run/polyomino_searches.jl   runs the polyomino searches
+run/                        the stages of a run, A to G, one file each
 plotting/                   scripts making figures from saved searches
 test/                       regression test of the search and its storage
-slurm/                      job scripts for running the searches on a Slurm cluster
+slurm/                      running the stages on a Slurm cluster, see its README
 decisions/                  figures DECISIONS.md refers to
 ```
 
 ## Running the polyomino searches
 
-```
-julia --project=scripts -t auto scripts/run/polyomino_searches.jl            # every class
-julia --project=scripts -t auto scripts/run/polyomino_searches.jl 4 4-5 5-6  # these, in this order
-```
-
-Every class has polyominoes of 4 to 8 cells; the singles of 9 cells, `9`, run only when named.
-
-`maxsize`, `maxpolys` and `greed` can be set for the run as name=value before the classes, as in
-`maxpolys=8000 4 5 6`, and `procs=N` runs the searches on N Julia processes sharing the threads, each with
-its own garbage collector: with more than about 16 threads, use one process per 16.
-
-`warmstart=B parts=FOLDER`, for pairs, first tries a warm start of each pair from the searches of its two
-polyominoes in the singles' files of FOLDER, a results folder, stopping at a witness or after B
-enumerations, and runs the full search only on the pairs it found no witness for. The warm starts go to
-`pairs-n1-n2-warmstart.jld2`, the full searches to `pairs-n1-n2.jld2`, as usual but for those pairs alone.
-See the top of `run/polyomino_searches.jl` for these and the other options.
-
-A class is the singles of one size or the pairs of two sizes, saved in one file in
-`data/search-trees/polyominoes/`. The searches of a class run side by side on the threads, the file is
-saved every 5 minutes, and targets already in it are skipped, so a run that stops picks up where it left
-off. To stop cleanly, press Ctrl-C or create `data/search-trees/polyominoes/STOP`: the searches under way
-finish and the class is saved. LP anomalies, which point to a bug or a failed solve, are printed in full
-to the log in blocks starting `!!!`, so `grep '!!!'` finds them.
-
-## On a Slurm cluster
-
-`slurm/polyomino_searches.sbatch` runs the searches as a job on one node, a search per thread, and
-`slurm/test.sbatch` runs the regression test; how to submit, stop and resume is at the top of each. Once,
-on a login node, since compute nodes often have no internet:
+A run searches one class, the singles of one size or the pairs of two sizes, in stages, the files of
+`run/`: A lists the searches, B and E deal them into chunks, C and F run a chunk's warm starts and full
+searches, D and G merge the chunks into the class files in `data/search-trees/polyominoes/`. The settings
+are environment variables, which A reads. On a cluster, `slurm/run.sh` submits the stages as jobs, see
+[slurm/README.md](slurm/README.md). On a laptop, the same stages one after another, as for singles 5 in two
+chunks, from `scripts/`:
 
 ```
-julia --version    # should match julia_version in scripts/Manifest.toml
-julia --project=scripts -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+export NAME=singles-5 CLASS=5 MAXPOLYS=8000 NF=2
+julia --project run/A_singles.jl && julia --project run/E_chunk.jl &&
+  julia --project -t auto run/F_search.jl 1 && julia --project -t auto run/F_search.jl 2 &&
+  julia --project run/G_merge.jl
 ```
 
-Then from Crafts.jl, `sbatch scripts/slurm/test.sbatch`, and, with a results folder of its own for each set
-of parameters, as in
-`CRAFTS_DATA=$HOME/crafts-runs/singles-8k sbatch scripts/slurm/polyomino_searches.sbatch maxpolys=8000 4 5 6 7 8`.
-Jobs with the same parameters can share a folder, each running other classes, so that each can be sized to
-its classes and run at the same time as the others; never run one class in two jobs at once.
-
-A large class can instead run in chunks, as a Slurm array: `slurm/polyomino_chunks.sbatch` runs chunk I of N
-of each class named in task I, by default on one thread, each chunk in its own file under
-`chunks/<class file name>/`, then the driver's `merge=N`, with the same arguments, merges the chunks into
-the class files. How to submit, resume and merge is at the top of the script. With several CPUs per task,
-`searches=1` runs the full searches one at a time, each on all of them, which shortens the slowest. A
-warm-started class can run its phases as two arrays, `phase=warm` then `phase=full`, each merged before
-the next: the warm starts on one thread per task, then the full searches of the pairs they missed,
-costliest first, on several.
+A pair class warm started also sets `SINGLES`, a results folder with the singles' searches of both sizes,
+and `BUDGET`, and runs A_pairs, B, C, D, E, F and G. The keywords not set are those of `SINGLES_PARAMS` and
+`PAIRS_PARAMS` in `lib/classes/polyominoes.jl`. A chunk saves after each search and skips those it has, so
+a chunk stopped picks up where it left off when run again. LP anomalies, which point to a bug or a failed
+solve, are printed in full to the log in blocks starting `!!!`, so `grep '!!!'` finds them.
 
 ## Reading results
 
@@ -126,8 +100,8 @@ julia --project=scripts -t auto scripts/test/runtests.jl
 
 reruns the searches of `test/fixture.jld2` (the singles of 4 and 5 cells and the pairs of 4 and 4) and
 checks that they come out the same, that storage round-trips, that extending a search matches a fresh
-one, that mirror images carry over, and that classes run warm started or in chunks are saved as they
-should be. `test/make_fixture.jl` remakes the fixture, for when the
+one, that mirror images carry over, and that a run's stages, warm started or not, in chunks, make the
+class files they should. `test/make_fixture.jl` remakes the fixture, for when the
 search's results are meant to change. The package's own tests are run with `Pkg.test()` from Crafts.jl.
 
 ## Before this layout
