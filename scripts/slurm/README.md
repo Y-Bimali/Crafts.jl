@@ -33,8 +33,12 @@ JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=Crafts.jl/scripts -e 'using Pkg; Pkg
 ```
 
 The last line only downloads; nothing is compiled on the login node. The first job to load the packages,
-A or the tests, compiles them, for every kind of CPU, which takes a while once. The tests:
-`CRAFTS_DIR=$HOME/Crafts.jl sbatch -c8 Crafts.jl/scripts/slurm/one.sbatch test/runtests.jl`.
+A or the tests, compiles them, for every kind of CPU, which takes a while once. The tests, from your home
+folder, with the log in it as `slurm-<job id>.out`:
+
+```
+CRAFTS_DIR=$HOME/Crafts.jl sbatch -c8 Crafts.jl/scripts/slurm/one.sbatch test/runtests.jl
+```
 
 ## A run
 
