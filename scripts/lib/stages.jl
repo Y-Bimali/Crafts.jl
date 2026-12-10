@@ -22,7 +22,8 @@ global_logger(ConsoleLogger(stderr, Logging.Error))
 # The files of the search, relative to Crafts.jl, hashed into each run's context, with src as one hash.
 const CONTEXT_FILES = ["src", "ext/CraftsConvexExt.jl", "scripts/lib/search.jl", "scripts/lib/search",
                        "scripts/lib/store.jl", "scripts/lib/targets.jl", "scripts/lib/targets", "scripts/lib/classes",
-                       "scripts/lib/stages.jl", "scripts/run", "scripts/Manifest.toml"]
+                       "scripts/lib/core.jl", "scripts/lib/entries.jl", "scripts/lib/stages.jl", "scripts/run",
+                       "scripts/Manifest.toml"]
 
 # Run a command, its output, or `nothing` if it fails.
 _tryread(cmd) = try readchomp(pipeline(cmd; stderr=devnull)) catch; nothing end

@@ -23,10 +23,12 @@ Without warm starts, as for singles, a run is A, E, F and G. What each stage doe
 
 ## Setting up, once
 
-On the login node, with Julia as `scripts/Manifest.toml` wants it (`julia_version`):
+On the login node, from your home folder, as every command here is, with Julia as `scripts/Manifest.toml`
+wants it (`julia_version`). Run from inside `Crafts.jl`, the paths point one folder too deep, and Julia
+makes an empty environment in `Crafts.jl/Crafts.jl` rather than install the real one:
 
 ```
-git clone ... Crafts.jl          # or pull
+git clone ... Crafts.jl          # or, once cloned: git -C Crafts.jl pull
 echo 'export JULIA_CPU_TARGET="generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1);x86-64-v4,-rdrnd,base(1)"' >> ~/.bashrc
 rm -rf ~/.julia/compiled/v1.13   # once: caches compiled for one CPU only, see below
 JULIA_PKG_PRECOMPILE_AUTO=0 julia --project=Crafts.jl/scripts -e 'using Pkg; Pkg.instantiate()'
