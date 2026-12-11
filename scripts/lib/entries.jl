@@ -6,7 +6,8 @@
 ###
 ### An entry is a named tuple of the `key` of its search, its `targets` as matrices, as `polyform_from_matrix`
 ### takes them, and optionally, as a run needs them: `parts`, for a warm start, see `warmstart_entry`;
-### `prior`, a search to extend, see `search_entry`; `cost`, the predicted cost of its search, which
+### `prior`, a search to extend, and `lifts`, searches of some of its targets to take verdicts from, see
+### `search_entry` and `load_lifts`; `cost`, the predicted cost of its search, which
 ### `chunk_targets` orders by. A search elsewhere, as `parts` and `prior` give it, is a named tuple of the
 ### class `file` it is in, its `key` there, and `targetsof`, a `Dict` of the targets, as matrices, of that
 ### key and of its mirror image's, see `load_search`.
@@ -37,18 +38,65 @@ end
 
 The full search of `entry` with the keywords `params`, see `create_designs_target_vmf`, extending its
 `prior`, if it has one, see `extend_designs_target_vmf`: for a run whose searches keep a superset of what
-the prior's kept, as with a larger greed, maxsize or maxpolys, or `ties=:keep` from `ties=:break`. Returns
+the prior's kept, as with a larger greed, maxsize or maxpolys, or `ties=:keep` from `ties=:break`. With
+`lifts`, the searches of some of its targets, see `load_lifts`, it takes statuses from them rather than
+enumerate where they settle them, see `_search_designs_target_vmf`; the stats gain `time_parts`, the time
+to read and index them, aside from the search's own, the numbers of parts, `lift_singles` and
+`lift_pairs`, and their lookups, as `single_lookups_lifted`, `pair_lookups_absent`, see `LiftPart`. Returns
 the compact output, its time, stats and levels, its LP anomalies, its number of systems and lowest species.
 """
 function search_entry(entry, params)
     st, lv, anomalies = Dict{Symbol,Real}(), Dict{Symbol,Real}[], Any[]
+    parts = ()
+    if hasproperty(entry, :lifts)
+        st[:time_parts] = @elapsed parts = load_lifts(entry, params)
+        GC.gc()   # the class files read for them
+    end
     t = @elapsed begin
         prior = hasproperty(entry, :prior) ? load_search(entry.prior) : nothing
         out = create_designs_target_vmf(_polyforms(entry.targets), UnitSquare; params..., stats=st, levels=lv,
-                                        report=a -> push!(anomalies, a), prior)
+                                        report=a -> push!(anomalies, a), prior, parts)
+    end
+    note = ""
+    if hasproperty(entry, :lifts)
+        for p in parts, (key, x) in p.counts
+            name = Symbol(p.source == 1 ? "single" : "pair", "_lookups_", key)
+            st[name] = get(st, name, 0) + x
+        end
+        st[:lift_singles], st[:lift_pairs] = count(p -> p.source == 1, parts), count(p -> p.source == 2, parts)
+        note = "lifting from $(st[:lift_singles]) singles and $(st[:lift_pairs]) pairs"
     end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
-            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), note="")
+            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), note)
+end
+
+"""
+    load_lifts(entry, params)
+
+The `LiftPart`s of `entry`'s `lifts`, for its search with the keywords `params`, see `liftpart`, with their
+lookups counted. A lift is a named tuple of the class `file` of a search of some of the entry's targets,
+its `key` there, the targets it was made for, `stored`, as matrices, their `positions` among the entry's,
+and whether they are the `mirror` images of those, its records then carried over, see `part_map`; or, as
+`warmup` makes one, of the search's compact output `out` and its `params` in place of `file` and `key`.
+"""
+function load_lifts(entry, params)
+    targets = _polyforms(entry.targets)
+    first_species = cumsum([0; nparticles.(targets)])
+    files = Dict{String,Any}()   # read once for this entry, not kept
+    return map(entry.lifts) do l
+        if hasproperty(l, :out)
+            c, partcaps = l.out, l.params
+        else
+            saved = get!(() -> load_classfile(l.file), files, l.file)
+            c, partcaps = saved["results"][l.key], saved["params"][l.key]
+        end
+        recs = tree_records(c)
+        needed = targets[l.positions]
+        l.mirror && (recs = relabel_records(recs, part_map(_polyforms(l.stored), needed)))
+        species = reduce(vcat, [first_species[t] .+ (1:nparticles(targets[t])) for t in l.positions])
+        liftpart(recs, needed, species; partcaps, params.maxsize, params.maxpolys, source=length(l.positions),
+                 coverage=true)
+    end
 end
 
 """
@@ -96,7 +144,8 @@ end
     warmup(search, entry, params)
 
 Run `search` once, with `params`, on an entry like `entry` but of small tetrominoes, its parts and
-prior, if it has them, searched here with the keywords of `entry`'s, and throw the result away: a fresh
+prior, if it has them, searched here with the keywords of `entry`'s, and its lifts with `params`, and throw
+the result away: a fresh
 process compiles the code of the searches in its first one, some seconds, which would count in that
 search's time. Returns the time it took, or `nothing`, with a line saying why, if it failed.
 """
@@ -110,6 +159,14 @@ function warmup(search, entry, params)
         tiny = (; tiny..., parts)
     end
     hasproperty(entry, :prior) && (tiny = (; tiny..., prior=_madesearch(targets, _savedparams(entry.prior))))
+    if hasproperty(entry, :lifts)
+        # Made with the entry's own keywords: reading the lifts' class files for theirs would keep them loaded.
+        lifts = map(entry.lifts) do l
+            out = create_designs_target_vmf(_polyforms(targets[l.positions]), UnitSquare; params...)
+            (; out=compact_output(out), params, l.positions, mirror=false)
+        end
+        tiny = (; tiny..., lifts)
+    end
     return _warmup(() -> search(tiny, params))
 end
 

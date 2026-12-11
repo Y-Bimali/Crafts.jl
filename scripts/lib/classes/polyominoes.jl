@@ -106,6 +106,80 @@ function pair_entries(n1, n2; singles=nothing)
     return entries, mirrors
 end
 
+# ------ Triples
+
+# The keywords of the searches of triples by default, changed as the run's settings say, see `search_params`:
+# :parent 5, as the pairs ran, widens a level up to fivefold per level, too much at a triple's depth, while
+# :level 100 found the fewest species of every greedy pair search it was replayed on.
+const TRIPLES_PARAMS = (; maxsize=100, maxpolys=8000, greed=100, greedmode=:level, enable_rotations=true, ties=:keep)
+triplesfile(label) = polypath("triples-$label.jld2")
+
+# A set of pieces, `(n, i)` each, as a key: sorted, as a tuple; and its mirror image's.
+piecekey(s) = Tuple(sort!(collect(s)))
+mirrorpieces(s) = piecekey((n, mirrorkey(n, i)) for (n, i) in s)
+
+"""
+    triple_entries(pieces; singles=nothing, pairs=String[])
+
+Return the entries of the searches of every set of three of `pieces`, polyominoes as `(n, i)`, the `i`th of
+`n` cells, one per set not linked to its mirror image's, keyed by the set's pieces sorted and the costliest,
+by most cells, first, and those links, for `write_targets`. With `singles`, a results folder, and `pairs`,
+results folders, each entry has the `lifts` of its search, see `search_entry`: for each of its pieces and of
+its pairs of pieces, the search of it, or of its mirror image, in the class file of `singles` or of the
+first folder of `pairs` that has one. A piece or pair with none has no lift; the third value is the number
+of entries, of those searched, lacking each: a `Dict` of `"single n"` and `"pair n1-n2"` to counts.
+"""
+function triple_entries(pieces; singles=nothing, pairs=String[])
+    sets = Set(piecekey((a, b, c)) for (x, a) in enumerate(pieces) for (y, b) in enumerate(pieces) if y > x
+               for (z, c) in enumerate(pieces) if z > y)
+    mirrors = Dict{Any,Any}(s => mirrorpieces(s) for s in sets if mirrorpieces(s) < s)
+    keys = sort!([s for s in sets if !haskey(mirrors, s)]; by=s -> (-sum(first, s), s))
+    files = Dict{String,Any}()   # each class file's keys searched and mirror links, read once
+    function searched(path)
+        get!(files, path) do
+            isfile(path) || return nothing
+            saved = load_classfile(path)
+            return (; keys=Set(Base.keys(saved["results"])), mirrors=saved["mirrors"])
+        end
+    end
+    # The lift of the pieces `ps`, in their class's key order, at the positions `pos` among the entry's
+    # targets, from the first of `dirs` searching them or their mirror image, or `nothing`.
+    function lift(dirs, ps, pos)
+        class = Tuple(first.(ps))
+        key = length(ps) == 1 ? ps[1][2] : (ps[1][2], ps[2][2])
+        for dir in dirs
+            path = classfile_in(dir, class)
+            f = searched(path)
+            isnothing(f) && continue
+            source = get(f.mirrors, key, key)
+            source in f.keys || continue
+            source == key && return (; file=path, key, stored=[POLYS[n][i] for (n, i) in ps], positions=pos, mirror=false)
+            # The source's pieces, and the positions of their mirror images, in the source's order.
+            sp = [(n, s) for (n, s) in zip(class, source isa Tuple ? source : (source,))]
+            mpos = [pos[findfirst(==((n, mirrorkey(n, s))), ps)] for (n, s) in sp]
+            return (; file=path, key=source, stored=[POLYS[n][s] for (n, s) in sp], positions=mpos, mirror=true)
+        end
+        return nothing
+    end
+    lacking = Dict{String,Int}()
+    entries = map(keys) do s
+        lifts = Any[]
+        for (t, p) in enumerate(s)
+            isnothing(singles) && break
+            l = lift([singles], [p], [t])
+            isnothing(l) ? (lacking["single $(p[1])"] = get(lacking, "single $(p[1])", 0) + 1) : push!(lifts, l)
+        end
+        for (x, y) in ((1, 2), (1, 3), (2, 3))
+            isempty(pairs) && break
+            l = lift(pairs, [s[x], s[y]], [x, y])
+            name = "pair $(s[x][1])-$(s[y][1])"
+            isnothing(l) ? (lacking[name] = get(lacking, name, 0) + 1) : push!(lifts, l)
+        end
+        (; key=s, targets=[POLYS[n][i] for (n, i) in s], lifts)
+    end
+    return entries, mirrors, lacking
+end
+
 """
     load_class(class...)
 

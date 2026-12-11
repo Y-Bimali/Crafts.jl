@@ -31,9 +31,11 @@ lib/
   search/forms.jl         seed, target layouts, implied structures, target symmetries
   search/vmfsearch.jl     the search: verdicts, records, pruning, greed, extending a prior search
   search/warmstart.jl     the warm-started search, from searches for a partition of the targets
+  search/lifting.jl       statuses a search of several targets lifts from searches of some of them
   store.jl              compact storage of a search's output, and class files of searches
   stages.jl             the stages of a run: targets, chunks, searching a chunk, merging; provenance
-  entries.jl            one search of a run: the full search, the warm start, the warm-up; stages.jl loads it
+  entries.jl            one search of a run: the full search, with lifts or not, the warm start, the warm-up;
+                        stages.jl loads it
   classes/polyominoes.jl  the polyominoes: targets, keys, files, default keywords, a run's entries;
                           loads core.jl
   targets.jl            loads the targets/ files
@@ -68,7 +70,10 @@ julia --project run/A_singles.jl && julia --project run/E_chunk.jl &&
 A pair class warm started also sets `SINGLES`, a results folder with the singles' searches of both sizes,
 and `BUDGET`, and runs A_pairs, B, C, D, E, F and G. The keywords not set are those of `SINGLES_PARAMS` and
 `PAIRS_PARAMS` in `lib/classes/polyominoes.jl`. A chunk saves after each search and skips those it has, so
-a chunk stopped picks up where it left off when run again. LP anomalies, which point to a bug or a failed
+a chunk stopped picks up where it left off when run again. The triples, every three distinct polyominoes of
+up to `MAXCELLS` cells with no symmetry and a loop, run A_triples, E, F and G, with `SINGLES` and `PAIRS`,
+results folders to lift statuses from, and the keywords of `TRIPLES_PARAMS`; `slurm/triple-pilot-run.sh`
+submits them from a checkout of their own. LP anomalies, which point to a bug or a failed
 solve, are printed in full to the log in blocks starting `!!!`, so `grep '!!!'` finds them.
 
 ## Reading results
