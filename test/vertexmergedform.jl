@@ -131,6 +131,38 @@
             @test Crafts.hasancestor(set, Crafts.merge_vertices(Crafts.merge_vertices(initial, 2, 3, 0), 1, N - 1, 1))
         end
 
+        # Past 16 species, sets of random forms answer as `isdescendable` does, with pairs in every word
+        # (species 12 with 10 is bit 64, the first of the second word) and descendants made by merging
+        # forms of the set further.
+        rng = Random.MersenneTwister(7)
+        randmerge(f) = (m = length(f.vertices); i = rand(rng, 1:m-1);
+                        Crafts.merge_vertices(f, i, rand(rng, i+1:m), rand(rng, 0:3)))
+        for N in (17, 24, 30)
+            initial = VMF(N, UnitSquare)
+            @test Crafts._pairwords(Crafts.merge_vertices(initial, 10, 12, 0), Crafts._nwords(N))[2] == 1
+            bases = [foldl((f, _) -> randmerge(f), 1:rand(rng, 1:N÷2); init=initial) for _ in 1:40]
+            queries = [[foldl((f, _) -> randmerge(f), 1:rand(rng, 1:4); init=b) for b in bases];
+                       [foldl((f, _) -> randmerge(f), 1:rand(rng, 1:N-2); init=initial) for _ in 1:200]; bases]
+            set = Crafts.AncestorSet()
+            foreach(b -> push!(set, b), bases)
+            @test isempty(set.masks) && length(set.words) == 40 * Crafts._nwords(N)
+            @test all(Crafts.hasancestor(set, a) == any(b -> Crafts.isdescendable(a, b), bases) for a in queries)
+            @test count(a -> Crafts.hasancestor(set, a), queries) > 40
+        end
+
+        # A projection keeps the listed species, renumbered in the order given, each vertex turned to
+        # start at rotation zero.
+        f = VMF([[(1, 0), (3, 1), (5, 2)], [(2, 0), (4, 3)]], 4)
+        @test Crafts.project_form(f, [1, 2, 3]) == VMF([[(1, 0), (3, 1)], [(2, 0)]], 4)
+        @test Crafts.project_form(f, [3, 4, 5]) == VMF([[(1, 0), (3, 1)], [(2, 0)]], 4)
+        @test Crafts.project_form(f, [5, 4, 3]) == VMF([[(1, 0), (3, 3)], [(2, 0)]], 4)
+        @test Crafts.project_form(f, [4, 2]) == VMF([[(1, 0), (2, 1)]], 4)
+        @test Crafts.project_form(f, 1:5) == f
+        @test_throws ArgumentError Crafts.project_form(f, [1, 1])
+        # Projecting commutes with merging species that are both kept.
+        g = Crafts.merge_vertices(f, 1, 2, 1)
+        @test Crafts.project_form(g, [1, 2, 3]) == Crafts.merge_vertices(Crafts.project_form(f, [1, 2, 3]), 1, 2, 1)
+
         # Forms of other species or sites have no ancestor in a set, and cannot join it.
         set = push!(Crafts.AncestorSet(), VMF(3, UnitSquare))
         @test !Crafts.hasancestor(Crafts.AncestorSet(), VMF([[(1, 0), (2, 1)]], 4))

@@ -185,7 +185,7 @@ const PAIRMASK_SPECIES = 16
 
 Return a `UInt128` with a bit set for each pair of initial species sharing a vertex of `vmf`, which
 must have at most 16 initial species: the bit of species `s < t` is `(t - 1) * (t - 2) ÷ 2 + s - 1`,
-whatever their number.
+whatever their number. `AncestorSet` keeps larger forms' pairs in several words, see `_pairwords`.
 
 Merges only ever join vertices, so a form `a` with the same initial species as `b` has every vertex of
 `b` within a single vertex of its own exactly when `pairmask(b) & ~pairmask(a) == 0`.
@@ -209,13 +209,15 @@ whether it descends from any of them: `push!` a form, then `hasancestor(set, a)`
 
 It keeps each form's `pairmask`, so most forms are ruled out with a single AND, and a form asked about
 has its species located once rather than once per form, which is what makes `hasancestor` fast on long
-sets. Forms of more than 16 initial species are checked with `isdescendable` itself.
+sets. Forms of more than 16 initial species keep their pairs in `_pairwords` instead, several words a
+form, compared word by word.
 """
 struct AncestorSet
     forms::Vector{VertexMergedForm}
     masks::Vector{UInt128}
+    words::Vector{UInt64}
 end
-AncestorSet() = AncestorSet(VertexMergedForm[], UInt128[])
+AncestorSet() = AncestorSet(VertexMergedForm[], UInt128[], UInt64[])
 
 Base.length(set::AncestorSet) = length(set.forms)
 Base.isempty(set::AncestorSet) = isempty(set.forms)
@@ -227,8 +229,23 @@ function Base.push!(set::AncestorSet, b::VertexMergedForm)
             throw(ArgumentError("the forms of an AncestorSet must share their initial species and sites"))
     end
     push!(set.forms, b)
-    N <= PAIRMASK_SPECIES && push!(set.masks, pairmask(b))
+    N <= PAIRMASK_SPECIES ? push!(set.masks, pairmask(b)) : append!(set.words, _pairwords(b, _nwords(N)))
     return set
+end
+
+# The number of words `_pairwords` takes for `N` initial species.
+_nwords(N::Integer) = cld(N * (N - 1) ÷ 2, 64)
+
+# The pairs of initial species sharing a vertex of `vmf`, as `pairmask` places them, over `W` words: bit
+# `p` in word `p ÷ 64 + 1`, at `p % 64`. For forms of more than 16 initial species.
+function _pairwords(vmf::VertexMergedForm, W::Integer)
+    words = zeros(UInt64, W)
+    for v in vmf.vertices, j in eachindex(v), i in firstindex(v):j-1
+        s, t = v[i].species, v[j].species
+        p = (t - 1) * (t - 2) ÷ 2 + s - 1
+        words[p >> 6 + 1] |= UInt64(1) << (p & 63)
+    end
+    return words
 end
 
 _nspecies(set::AncestorSet) = sum(length, first(set.forms).vertices; init=0)
@@ -242,7 +259,7 @@ function hasancestor(set::AncestorSet, a::VertexMergedForm)
     isempty(set.forms) && return false
     N = sum(length, a.vertices; init=0)
     first(set.forms).nsites == a.nsites && N == _nspecies(set) || return false
-    N > PAIRMASK_SPECIES && return any(b -> isdescendable(a, b), set.forms)
+    N > PAIRMASK_SPECIES && return _hasancestor_words(set, a, N)
     mask = pairmask(a)
     avertex, arotation, n = _locate(a, N)
     nvertices = length(a.vertices)
@@ -253,6 +270,51 @@ function hasancestor(set::AncestorSet, a::VertexMergedForm)
         nvertices < length(b.vertices) && _withinvertices(avertex, arotation, n, b) && return true
     end
     return false
+end
+
+# `hasancestor` for forms of more than 16 initial species: each form's words are compared in turn, the
+# first word with a pair `a` lacks ruling it out.
+function _hasancestor_words(set::AncestorSet, a::VertexMergedForm, N::Integer)
+    W = _nwords(N)
+    mask = _pairwords(a, W)
+    avertex, arotation, n = _locate(a, N)
+    nvertices = length(a.vertices)
+    forms, words = set.forms, set.words
+    @inbounds for k in eachindex(forms)
+        base = (k - 1) * W
+        all(w -> words[base+w] & ~mask[w] == 0, 1:W) || continue
+        b = forms[k]
+        nvertices < length(b.vertices) && _withinvertices(avertex, arotation, n, b) && return true
+    end
+    return false
+end
+
+"""
+    project_form(vmf::VertexMergedForm, species::AbstractVector{<:Integer})
+
+Return the form `vmf` makes of the initial species `species` alone, species `species[k]` becoming
+species `k`: each vertex keeps the entries of those species, turned so its new first one is at rotation
+zero, and vertices left empty are dropped. `species` may be in any order.
+
+The rules of the projection are those of `vmf` restricted to the sites of those species, so they allow a
+subset of the structures `vmf`'s rules allow, relabeled.
+"""
+function project_form(vmf::VertexMergedForm, species::AbstractVector{<:Integer})
+    newindex = zeros(Int, sum(length, vmf.vertices; init=0))
+    for (k, s) in enumerate(species)
+        newindex[s] == 0 || throw(ArgumentError("species $s is listed twice"))
+        newindex[s] = k
+    end
+    n = vmf.nsites
+    verts = Vector{SpeciesAtRotation}[]
+    for v in vmf.vertices
+        w = [SpeciesAtRotation((newindex[e.species], e.rotation)) for e in v if newindex[e.species] != 0]
+        isempty(w) && continue
+        sort!(w; by=e -> e.species)
+        r0 = first(w).rotation
+        push!(verts, [SpeciesAtRotation((e.species, mod(e.rotation - r0, n))) for e in w])
+    end
+    return VertexMergedForm(sort!(verts; by=v -> first(v).species), n)
 end
 
 """
