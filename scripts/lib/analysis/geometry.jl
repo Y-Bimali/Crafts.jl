@@ -148,3 +148,60 @@ function orbits(cells, nbrs, G)
     bondorbits = length(unique(minimum(minmax(im[i], im[j]) for im in images) for (i, j) in _bondpairs(nbrs)))
     return cellorbits, bondorbits
 end
+
+# ---------- A simple design for trees
+
+# The four directions from a cell, counterclockwise as drawn, row 1 at the top: right, up, left, down.
+const _DIRS = ((0, 1), (-1, 0), (0, -1), (1, 0))
+
+"""
+    simple_tree_species(m::AbstractMatrix{<:Integer})
+
+Return a matrix the size of tree polyomino `m`, holding for each cell its species in a simple design, and 0
+off the polyomino. Working inwards from the caps, a cell is reached once all but one of its neighbors are,
+the one left being its way out; two cells are the same species when what hangs off them, seen from their
+way out, is the same, turned but not mirrored. So the caps are one species, the cells after them one per
+kind of pipe or corner, and so on. In each wave, every cell that can be reached is, those with the fewest
+bonds only: caps, then cells of two bonds, of three when none of two can be, of four when neither can. The
+last cell reached, reached from every side, is a species of its own, unless the last wave reaches two
+cells, each the other's way out.
+
+Throws an `ArgumentError` if `m` is not a tree.
+"""
+function simple_tree_species(m::AbstractMatrix{<:Integer})
+    cells = [Tuple(i) for i in findall(isone, m)]
+    nbrs = _neighbors(cells)
+    sum(length, nbrs) == 2 * (length(cells) - 1) || throw(ArgumentError("the polyomino is not a tree"))
+    index = Dict(c => i for (i, c) in enumerate(cells))
+    kind = zeros(Int, length(cells))   # each cell's species, 0 until it is reached
+    types = Dict{Any,Int}()            # each species, by what hangs off it, numbered as found
+    while any(iszero, kind)
+        ready = [i for i in eachindex(cells) if kind[i] == 0 && count(j -> kind[j] == 0, nbrs[i]) <= 1]
+        isempty(ready) && throw(ArgumentError("the polyomino is not a tree"))
+        d = minimum(i -> length(nbrs[i]), ready)
+        wave = filter(i -> length(nbrs[i]) == d, ready)
+        keys = [_hangingkey(cells[i], index, kind) for i in wave]   # all before any is set: one wave
+        kind[wave] .= [get!(types, k, length(types) + 1) for k in keys]
+    end
+    species = zeros(Int, size(m))
+    foreach((c, k) -> species[c...] = k, cells, kind)
+    return species
+end
+
+"""
+    simple_tree_nspcs(m::AbstractMatrix{<:Integer})
+
+The number of species of the design of `simple_tree_species` for tree polyomino `m`.
+"""
+simple_tree_nspcs(m::AbstractMatrix{<:Integer}) = maximum(simple_tree_species(m))
+
+# What hangs off a cell, in its own frame: the species on its other three sides, 0 for none, counterclockwise
+# from its way out, the one neighbor not yet reached. The last cell, with no way out, is keyed by the least
+# of its four turns.
+function _hangingkey((r, c), index, kind)
+    around = [get(index, (r + dr, c + dc), 0) for (dr, dc) in _DIRS]
+    t = [j == 0 ? 0 : kind[j] for j in around]
+    out = findfirst(j -> j != 0 && kind[j] == 0, around)
+    isnothing(out) && return (:last, minimum(circshift(t, -k) for k in 0:3))
+    return Tuple(t[mod1(out + k, 4)] for k in 1:3)
+end
