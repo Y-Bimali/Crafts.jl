@@ -10,7 +10,9 @@
 ### - a run's stages, see lib/stages.jl, in chunks, warm started or not, make the class files the fixture's
 ###   searches do: the full searches of exactly the pairs the warm starts missed, costliest first by the
 ###   singles' searches, a chunk rerun skipping what it did, a merge refusing unfinished chunks, and an
-###   entry with a prior extending it; the warm-up, see lib/entries.jl, running for each kind of entry.
+###   entry with a prior extending it; the warm-up, see lib/entries.jl, running for each kind of entry,
+### - statuses lifted from the singles' searches, see lib/search/lifting.jl, leave the valid systems as they
+###   are.
 ###     julia --project=scripts -t auto scripts/test/runtests.jl
 
 using Test
@@ -92,6 +94,27 @@ end
         @test graphs(carried, identity) == graphs(fresh, identity)
     end
 
+    # Statuses lifted from the singles' searches, a mirror image's carried over from its image's: the valid
+    # systems and the network of the full search without them, under caps tight enough that every kind lifts.
+    @testset "lifted from parts $key" for key in [(1, 5), (2, 6)]
+        targets, caps = classtargets(4, 4, key), (maxsize=12, maxpolys=60)
+        parts = map(enumerate(key)) do (t, i)
+            own = mirrorkey(4, i) >= i ? i : mirrorkey(4, i)
+            recs = tree_records(FIXTURE["results"][((4,), own)])
+            own == i || (recs = relabel_records(recs, part_map(classtargets(4, own), classtargets(4, i))))
+            liftpart(recs, classtargets(4, i), 4(t - 1) .+ (1:4); partcaps=FIXTURE["params"][((4,), own)], caps...,
+                     source=1)
+        end
+        fresh = create_designs_target_vmf(targets, UnitSquare; caps..., greedmode=:parent)
+        st = Dict{Symbol,Real}()
+        lifted = create_designs_target_vmf(targets, UnitSquare; caps..., greedmode=:parent, stats=st, parts)
+        @test first.(lifted.vmfs) == first.(fresh.vmfs)
+        @test collect(Graphs.edges(lifted.network)) == collect(Graphs.edges(fresh.network))
+        @test lifted.verdicts == fresh.verdicts && lifted.nstructures == fresh.nstructures
+        @test st[:lifted_unbounded] > 0 && st[:lifted_toomany] > 0 && st[:enumerations_run] < st[:enumerations]
+        @test stored_failed(compact_output(lifted)).sources == lifted.failed.sources
+    end
+
     # A warm start from the singles' searches: its compact form decodes back to it, and a full search
     # extended from it is the fresh one, whole or cut short by a budget, which stops it within the
     # enumerations already under way.
@@ -127,7 +150,7 @@ end
         level = SearchLevel{typeof(seed),typeof(first(Crafts._canonicalforms(seed)))}()
         k = _add_record!(level, vmf, vmf, seed, Crafts._canonicalforms(seed; perm=true))
         failed() = _failed!((vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[],
-                             lpoutcomes=Int8[]), level)
+                             lpoutcomes=Int8[], sources=UInt8[]), level)
         @test isempty(failed().vmfs)
         level.groups[level.records[k].group].status = Bounded
         @test isempty(failed().vmfs)

@@ -78,7 +78,8 @@ Return the search's output `out` in a compact form for storage, as a named tuple
 - `failednstructures`, `failedmaxsizes`: those of the failed records of a `Bounded` group, in order,
   `failedmaxsizes` only if any is known,
 - `failedlpanomalies`: the failed records whose LP was an anomaly, every other `FailUndesignable` one's
-  having ended `OPTIMAL`.
+  having ended `OPTIMAL`,
+- `failedsources`: where each failed record's status came from, see `IsomorphGroup`, only if any was lifted.
 Integers are kept in the narrowest type they fit. The forms, and with them the rule sets, are rebuilt
 merge by merge from the seed's, see `stored_forms` and `expand_output`. The `params` are saved apart.
 """
@@ -125,6 +126,7 @@ function compact_output(out)
     c = (; c..., failedlpanomalies=Int32.(findall(==(1), f.lpoutcomes)))
     any(>(0), f.maxsizes) &&
         (c = (; c..., failedmaxsizes=_narrowsize(_sparse(f.maxsizes, _hasnstructures.(reasons), 0))))
+    hasproperty(f, :sources) && any(>(0), f.sources) && (c = (; c..., failedsources=UInt8.(f.sources)))
     return c
 end
 
@@ -151,7 +153,7 @@ end
 
 Return the failed records of `c`, a search's `compact_output`, as its output's `failed`: a named tuple of
 their first forms, `vmfs`, `reasons`, `nstructures` and `maxsizes`, 0 for those of a group not `Bounded`
-or not known, and `lpoutcomes`, -1 for those without an LP. The forms can be passed if decoded already.
+or not known, `lpoutcomes`, -1 for those without an LP, and `sources`, 0 for those not lifted. The forms can be passed if decoded already.
 """
 function stored_failed(c; vmfs=nothing)
     reasons = c.failedreasons
@@ -161,7 +163,7 @@ function stored_failed(c; vmfs=nothing)
     return (; vmfs=isnothing(vmfs) ? stored_forms(c).failed : vmfs, reasons=FailReason.(reasons),
             nstructures=Int.(_unsparse(c.failednstructures, bounded, 0)),
             maxsizes=hasproperty(c, :failedmaxsizes) ? Int.(_unsparse(c.failedmaxsizes, bounded, 0)) : zeros(Int, length(reasons)),
-            lpoutcomes)
+            lpoutcomes, sources=hasproperty(c, :failedsources) ? c.failedsources : zeros(UInt8, length(reasons)))
 end
 
 """

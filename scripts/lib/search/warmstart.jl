@@ -212,7 +212,8 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
     out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
-           failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[]),
+           failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[],
+                   sources=UInt8[]),
            params)
 
     # The starting level: every choice of a lowest system per part, every form of each, one record per orbit.

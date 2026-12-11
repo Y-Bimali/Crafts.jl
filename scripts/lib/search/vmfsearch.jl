@@ -131,6 +131,8 @@ that the bounded check and the enumeration are done once for all of them.
 - `status`, `nstructures`: from `enumerate_bounded`, the count 0 unless `Bounded`.
 - `maxsize`: the number of particles of the largest structure its rules allow, 0 unless `Bounded` or not
   known.
+- `source`: where its status came from: 0 its own evaluation, otherwise the `source` of the `LiftPart` it
+  was lifted from, see `_lift_unit`.
 - `records`: positions of its records in the level's.
 """
 mutable struct IsomorphGroup{R<:BindingRules}
@@ -142,6 +144,7 @@ mutable struct IsomorphGroup{R<:BindingRules}
     status::BoundedStatus
     nstructures::Int
     maxsize::Int
+    source::UInt8
     records::Vector{Int}
 end
 
@@ -216,7 +219,7 @@ function _add_record!(level::SearchLevel{R}, vmf, rep, rules::R, (g, mirror, per
     gi = get(level.bygraph, g, 0)
     if gi == 0
         key = min(canonical_id(g), canonical_id(mirror))
-        push!(level.groups, IsomorphGroup{R}(rules, vmf, perm, key, 0, Unevaluated, 0, 0, Int[]))
+        push!(level.groups, IsomorphGroup{R}(rules, vmf, perm, key, 0, Unevaluated, 0, 0, 0x00, Int[]))
         gi = length(level.groups)
         level.bygraph[g] = gi
         if mirror != g
@@ -272,13 +275,20 @@ end
 # Evaluate the group at `i`, and its mirror group at `j` unless 0: the bounded check once for both, then,
 # if bounded, each group's own enumeration and the verdict of each of its records. Returns the numbers of
 # enumerations, LPs and free fails, the seconds spent enumerating, `isbounded` included, and on the
-# verdicts, mostly the designable hull LPs, the number of LP anomalies, and whether anything was run.
+# verdicts, mostly the designable hull LPs, the number of LP anomalies, how the unit's status was lifted
+# from `parts`, see below, the seconds spent lifting, and whether anything was run.
+#
+# With `parts`, a vector of `LiftPart`, a unit not otherwise known first tries to take its status from them,
+# see `_lift_unit`. A lifted `TooManyStructures` still gets the bounded check, which can make it `Unbounded`,
+# as it would have been: the lift then counts as 4 and the unit as evaluated. Otherwise it counts as 1, 2 or
+# 3 for `Unbounded`, `TooLarge` or `TooManyStructures`, and the unit, like one known from a prior search, as
+# evaluated but not run; 0 if nothing lifted.
 #
 # A unit whose outcomes all came from a prior search, see `_take_prior!`, is not evaluated but counted as
 # its evaluation would have counted it: its groups share their status, which then needs no evaluation
 # unless `Bounded` and some record still lacks its verdict.
 function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, layouts, n, maxsize, maxpolys,
-                         report)
+                         report, parts=())
     gs = j == 0 ? (i,) : (i, j)
     known = findfirst(g -> level.groups[g].status != Unevaluated, gs)
     if !isnothing(known)
@@ -286,16 +296,31 @@ function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, la
         rs = [level.records[k] for g in gs for k in level.groups[g].records]
         if status != Bounded || all(r -> !isnothing(r.verdict), rs)
             foreach(g -> level.groups[g].status = status, gs)
-            status == Bounded || return 1, 0, 0, 0.0, 0.0, 0, false
+            status == Bounded || return 1, 0, 0, 0.0, 0.0, 0, 0, 0.0, false
             return length(gs), count(r -> r.lp != -1, rs), count(r -> r.lp == -1, rs), 0.0, 0.0,
-                   count(r -> r.lp == 1, rs), false
+                   count(r -> r.lp == 1, rs), 0, 0.0, false
+        end
+    end
+    tlift = 0.0
+    if !isempty(parts)
+        tlift = @elapsed lifted = _lift_unit(level, gs, parts)
+        if !isnothing(lifted)
+            status, source = lifted
+            lift, tenum = status == Unbounded ? 1 : status == TooLarge ? 2 : 3, 0.0
+            if status == TooManyStructures
+                rules = level.groups[i].rules
+                tenum = @elapsed bounded = isbounded(rules; maxlength=legacy_maxlength(rules))
+                bounded === false && ((status, source, lift) = (Unbounded, 0x00, 4))
+            end
+            foreach(g -> (level.groups[g].status, level.groups[g].source) = (status, source), gs)
+            return 1, 0, 0, tenum, 0.0, 0, lift, tlift, lift == 4
         end
     end
     tenum = @elapsed status, _, strs = enumerate_bounded(level.groups[i].rules; maxsize, maxpolys)
     level.groups[i].status = status
     j == 0 || (level.groups[j].status = status)
     nenum, nlp, nfree, thull, nbad = 1, 0, 0, 0.0, 0
-    status == Bounded || return nenum, nlp, nfree, tenum, thull, nbad, true
+    status == Bounded || return nenum, nlp, nfree, tenum, thull, nbad, 0, tlift, true
 
     for gi in (i, j)
         gi == 0 && continue
@@ -329,7 +354,7 @@ function _evaluate_unit!(level::SearchLevel, i::Integer, j::Integer; targets, la
             end
         end
     end
-    return nenum, nlp, nfree, tenum, thull, nbad, true
+    return nenum, nlp, nfree, tenum, thull, nbad, 0, tlift, true
 end
 
 # The units of the groups `gs` of the level, a mirror pair as one unit, smaller position first.
@@ -349,12 +374,12 @@ _units(level::SearchLevel, gs) =
 # left `Unevaluated`; those already begun finish. `cut` is set when the budget skips a unit.
 function _evaluate_level!(level::SearchLevel; units=nothing, stop=nothing, kwargs...)
     units = something(units, _units(level, eachindex(level.groups)))
-    results = Vector{Tuple{Int,Int,Int,Float64,Float64,Int,Bool}}(undef, length(units))
+    results = Vector{Tuple{Int,Int,Int,Float64,Float64,Int,Int,Float64,Bool}}(undef, length(units))
     # :greedy hands out one unit at a time, so the slow ones do not pile up on one thread.
     @threads :greedy for u in eachindex(units)
         if !isnothing(stop) && _stopped(stop)
             stop.found[] || (stop.cut[] = true)
-            results[u] = (0, 0, 0, 0.0, 0.0, 0, false)
+            results[u] = (0, 0, 0, 0.0, 0.0, 0, 0, 0.0, false)
             continue
         end
         results[u] = _evaluate_unit!(level, units[u]...; kwargs...)
@@ -368,6 +393,11 @@ function _evaluate_level!(level::SearchLevel; units=nothing, stop=nothing, kwarg
     ran(k) = sum(r -> last(r) ? r[k] : 0, results; init=0)
     counts = (enumerations=total(1), lps=total(2), freefails=total(3), mirrorpairs=count(u -> last(u) != 0, units),
               time_enumerating=total(4), time_hull=total(5), lpanomalies=total(6))
+    if !isempty(get(kwargs, :parts, ()))
+        lifts(c) = count(r -> r[7] == c, results)
+        counts = (; counts..., lifted_unbounded=lifts(1), lifted_toolarge=lifts(2), lifted_toomany=lifts(3),
+                  lift_overturned=lifts(4), time_lifting=total(8))
+    end
     return counts, (enumerations_run=ran(1), lps_run=ran(2))
 end
 
@@ -411,6 +441,7 @@ function _failed!(failed, level::SearchLevel)
         push!(failed.nstructures, _nstructures(level, k))
         push!(failed.maxsizes, _maxsize(level, k))
         push!(failed.lpoutcomes, r.lp)
+        push!(failed.sources, level.groups[r.group].source)
     end
     return failed
 end
@@ -532,7 +563,7 @@ Returns a named tuple, whose first three fields destructure as `systems, network
   how its LP ended, see `_lp_outcome`.
 - `failed`: every record that is not valid, level by level, as a named tuple of vectors: `vmfs`, the
   first form of its orbit met, `reasons`, its `FailReason`, `nstructures` and `maxsizes`, 0 unless its
-  group is `Bounded`, and `lpoutcomes`.
+  group is `Bounded`, `lpoutcomes`, and `sources`, where its group's status came from, see `IsomorphGroup`.
 - `params`: the keywords the search ran with, and `prior`, the `params` of the search it extended, or
   `nothing`.
 
@@ -564,11 +595,19 @@ The times, in seconds: `time_merging` and `time_evaluating`, wall times, and, wi
 what that one evaluated, see `_prior_outcomes`. The output, `stats` and `levels` are those of the search
 without `prior`, but for the times, `params`, and three more counts: `cached`, the records taken from
 `prior`, and `enumerations_run` and `lps_run`, those actually run.
+
+`parts`, a vector of `LiftPart` for searches of some of the targets, lets a unit take its status from the
+projections of its forms onto them, see `_evaluate_unit!`, rather than enumerate. The valid systems are
+those of the search without `parts`; failed records can differ, a lifted label being true of the rules but
+not always the one the enumeration would have reached first. The counts gain `lifted_unbounded`,
+`lifted_toolarge`, `lifted_toomany` and `lift_overturned`, and the times `time_lifting`, summed over the
+threads. `enumerations_run` counts what was actually run, a lifted `TooManyStructures` running only the
+bounded check.
 """
 function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{<:Polyform};
                                     maxsize, maxpolys, greed, greedmode::Symbol, ties::Symbol=:keep,
                                     enable_rotations, verbose, stats=nothing, levels=nothing, report=nothing,
-                                    prior=nothing)
+                                    prior=nothing, parts=())
     greedmode in (:level, :parent, :legacy) ||
         throw(ArgumentError("greedmode must be :level, :parent or :legacy, got :$greedmode"))
     ties in (:break, :keep) || throw(ArgumentError("ties must be :break or :keep, got :$ties"))
@@ -579,7 +618,11 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         throw(ArgumentError("the seed must be the fully addressable design of the targets"))
     layouts = fully_addressable_layouts(targets)
     symmetries = target_symmetries(seed, layouts)
-    evalkw = (; targets, layouts, n, maxsize, maxpolys, report)
+    evalkw = (; targets, layouts, n, maxsize, maxpolys, report, parts)
+    for p in parts
+        nsites(species(p.seed, 1)) == n && all(s -> 1 <= s <= nspecies(seed), p.species) ||
+            throw(ArgumentError("a part's species or sites do not fit the seed"))
+    end
 
     R = typeof(seed)
     G = typeof(first(_canonicalforms(seed)))
@@ -598,7 +641,8 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
     out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
-           failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[]),
+           failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[],
+                   sources=UInt8[]),
            params)
     pruned = AncestorSet()
     # File a record, with its outcome from the prior search if that one evaluated its orbit, whose
@@ -690,7 +734,7 @@ function _run_levels!(out, parents, ctx; allow=nothing, stop=nothing)
 
         counts[:time_evaluating] = @elapsed evaluated, ran = _evaluate_level!(level; stop, evalkw...)
         foreach(((key, x),) -> count!(key, x), pairs(evaluated))
-        isnothing(prior) || foreach(((key, x),) -> count!(key, x), pairs(ran))
+        (isnothing(prior) && isempty(get(evalkw, :parts, ()))) || foreach(((key, x),) -> count!(key, x), pairs(ran))
         _prune!(pruned, level)
         _failed!(out.failed, level)
 
@@ -727,7 +771,7 @@ end
 """
     create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particlespecies; maxsize, maxpolys,
                               greed=nothing, greedmode, ties=:keep, enable_rotations=true, verbose=false,
-                              stats=nothing, levels=nothing, report=nothing, prior=nothing)
+                              stats=nothing, levels=nothing, report=nothing, prior=nothing, parts=())
 
 Return the output of `_search_designs_target_vmf` from `fully_addressable_designs(targets, particlespecies)`.
 """
@@ -742,10 +786,11 @@ function create_designs_target_vmf(targets::AbstractVector{<:Polyform}, particle
                                    stats=nothing,
                                    levels=nothing,
                                    report=nothing,
-                                   prior=nothing)
+                                   prior=nothing,
+                                   parts=())
     seed = fully_addressable_designs(targets, particlespecies)
     return _search_designs_target_vmf(seed, targets; maxsize, maxpolys, greed, greedmode, ties, enable_rotations,
-                                      verbose, stats, levels, report, prior)
+                                      verbose, stats, levels, report, prior, parts)
 end
 
 """
