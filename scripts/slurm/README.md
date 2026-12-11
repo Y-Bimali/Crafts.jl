@@ -115,11 +115,11 @@ results, so each array task runs a chunk in a process of its own, its searches o
 the task's threads. In the 64-chunk pilot of 4-7 (job 3732816), searches took 0.3 to 0.5 times as long,
 by the median, as in one process of 16 threads (job 3703067).
 
-**Costliest first.** (For pairs) Over 6-6, 5-6 and the misses of 4-7, pairs tended to be more costly in time
-when the sum of the enumerations of the constituent singles' searches was high. Thus, we use this heuristic to
-predict the relative costliness of pairs, sort the pairs by predicted costliness first, and each chunk gets
-every `n`th search. This spreads slow searches between chunks, and each chunk starts rather than ends with
-them.
+**Costliest first.** For 6-6, 5-6 and the warm start misses of 4-7, full searches for pairs tended to be
+more costly in time when the sum of the enumerations of the constituent singles' searches was high. Thus, we
+use this heuristic to predict the relative costliness of pairs, sort the pairs by predicted costliness
+first, and assign each chunk every `n`th search. This spreads slow searches between chunks, and each chunk
+starts rather than ends with them.
 
 **Julia's caches.** Julia saves the code it compiles for a package in `~/.julia/compiled`, by default for
 the CPU of the machine that compiled it, `native`. The cluster's nodes have several kinds of CPU, and the
