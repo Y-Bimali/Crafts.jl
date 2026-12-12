@@ -87,13 +87,13 @@ end
 """
     save_whole(path; data...)
 
-Save `data` to `path` with `jldsave`, by way of a temporary file named for this process then moved onto
-`path`, so that a job killed while saving leaves the last save whole.
+Save `data` to `path` with `jldsave`, compressed, by way of a temporary file named for this process then
+moved onto `path`, so that a job killed while saving leaves the last save whole. `load` decompresses.
 """
 function save_whole(path; data...)
     mkpath(dirname(path))
     part = "$path.part-$(gethostname())-$(getpid())"
-    jldsave(part; data...)
+    jldsave(part, true; data...)
     mv(part, path; force=true)
 end
 

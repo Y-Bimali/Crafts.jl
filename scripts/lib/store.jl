@@ -52,13 +52,48 @@ function _firstmaker(x::VertexMergedForm, byform::AbstractDict)
     return best
 end
 
-# Each system's first parent in the network of a compact output, 0 for the seed.
-function _firstparents(c)
-    parents = zeros(Int, length(c.expanded))
-    for (s, d) in eachcol(c.edges)
-        parents[d] = parents[d] == 0 ? s : min(parents[d], s)
+# Counts and positions, none negative, as UInt8, UInt16 or UInt32, the narrowest they fit.
+_narrowcount(x) = (m = maximum(x; init=0); m <= typemax(UInt8) ? UInt8.(x) : m <= typemax(UInt16) ? UInt16.(x) : UInt32.(x))
+
+"""
+    _packparents(edges, expanded)
+
+The network of a search's systems, `edges` its `(parent, child)` pairs and `expanded` which systems were
+expanded, as each system's parents, all of them expanded systems, each by its number among those, the
+first 1: `firstparent`, the parent of lowest node, the one its first form is made from, 0 for a system with
+none, and the edges from its other parents, `altchild` and `altparent`, in order of child, then of parent.
+So a child is its place in `firstparent` rather than stored, and a parent fits in fewer bytes than a node.
+"""
+function _packparents(edges, expanded)
+    number = cumsum(expanded)
+    fp = zeros(Int, length(expanded))
+    for (s, d) in edges
+        expanded[s] || error("an edge from system $s, which was not expanded")
+        fp[d] = fp[d] == 0 ? s : min(fp[d], s)
     end
-    return parents
+    alt = sort!([(d, number[s]) for (s, d) in edges if s != fp[d]])
+    return (; firstparent=_narrowcount([p == 0 ? 0 : number[p] for p in fp]), altchild=_narrowcount(first.(alt)),
+            altparent=_narrowcount(last.(alt)))
+end
+
+# Each system's first parent in the network of a compact output, by node, 0 for the seed.
+function _firstparents(c)
+    nodes = findall(c.expanded)
+    return [p == 0 ? 0 : nodes[p] for p in c.firstparent]
+end
+
+"""
+    stored_edges(c)
+
+The network of `c`, a search's `compact_output` or `compact_warmstart`, as a vector of its edges
+`(parent, child)`, by node: each system's from its first parent, in order of child, then those from its
+other parents, see `_packparents`.
+"""
+function stored_edges(c)
+    nodes = findall(c.expanded)
+    edges = [(nodes[p], v) for (v, p) in enumerate(c.firstparent) if p != 0]
+    append!(edges, (nodes[p], Int(v)) for (v, p) in zip(c.altchild, c.altparent))
+    return edges
 end
 
 """
@@ -68,7 +103,8 @@ Return the search's output `out` in a compact form for storage, as a named tuple
 - `nseed`: the number of seed species,
 - `merges`: for each system, the merge `(i, j, Δψ)` of `merge_vertices`, packed, that makes its first form
   from its first parent's, the parent of lowest node; 0 for the seed,
-- `edges`: the network's edges, a column each, source above destination,
+- `firstparent`, `altchild`, `altparent`: the network, as each system's parents, see `_packparents` and
+  `stored_edges`,
 - `expanded`, `nvariants`, `nstructures`: as in `out`, the verdicts following from `nvariants`,
 - `lpanomalies`: the systems whose LP was an anomaly, every other having ended `OPTIMAL`; with `lpknown`,
   the systems whose outcome is known, when some are not, -2; neither when none is known,
@@ -82,6 +118,8 @@ Return the search's output `out` in a compact form for storage, as a named tuple
 - `failedsources`: where each failed record's status came from, see `IsomorphGroup`, only if any was lifted.
 Integers are kept in the narrowest type they fit. The forms, and with them the rule sets, are rebuilt
 merge by merge from the seed's, see `stored_forms` and `expand_output`. The `params` are saved apart.
+Files written before 2026-12-11 hold the network as `edges`, a column per edge, and `nvariants` as Int16;
+run/convert_parents.jl converts them.
 """
 function compact_output(out)
     firsts = first.(out.vmfs)
@@ -89,7 +127,7 @@ function compact_output(out)
     n, nseed = seedform.nsites, length(seedform.vertices)
     sum(length, seedform.vertices) == nseed || throw(ArgumentError("the first system is not the seed"))
     nseed <= 64 && n <= 16 || throw(ArgumentError("merges are packed for at most 64 species of 16 sites"))
-    edges = reshape(Int32[x for e in Graphs.edges(out.network) for x in (Graphs.src(e), Graphs.dst(e))], 2, :)
+    network = _packparents(((Graphs.src(e), Graphs.dst(e)) for e in Graphs.edges(out.network)), out.expanded)
     # The expanded systems by their number of vertices, each form mapped to its node.
     byform = Dict{Int,Dict{VertexMergedForm,Int}}()
     for (v, x) in enumerate(firsts)
@@ -97,13 +135,13 @@ function compact_output(out)
     end
     maker(x) = _firstmaker(x, get(byform, length(x.vertices) + 1, Dict{VertexMergedForm,Int}()))
     merges = zeros(UInt16, length(firsts))
-    parents = _firstparents((; expanded=out.expanded, edges))
+    parents = _firstparents((; expanded=out.expanded, network.firstparent))
     for v in 2:length(firsts)
         p, merges[v] = maker(firsts[v])
         p == parents[v] || error("system $v: its first parent is $(parents[v]), but its form is made from $p's")
     end
-    c = (; nseed=Int8(nseed), merges, edges, expanded=BitVector(out.expanded), nstructures=_narrow(out.nstructures),
-         nvariants=Int16.(out.nvariants))
+    c = (; nseed=Int8(nseed), merges, network..., expanded=BitVector(out.expanded), nstructures=_narrow(out.nstructures),
+         nvariants=_narrowsize(out.nvariants))
     all(_verdict.(out.nvariants) .=== out.verdicts) || error("a verdict does not follow from its number of variants")
     lp = out.lpoutcomes
     all(x -> x in (-2, 0, 1), lp) || error("a system's LP outcome is $(first(filter(x -> !(x in (-2, 0, 1)), lp)))")
@@ -212,7 +250,7 @@ function expand_output(c, targets; params=nothing)
     forms = stored_forms(c)
     firsts = forms.systems
     network = SimpleDiGraph(length(firsts))
-    foreach(e -> add_edge!(network, e[1], e[2]), eachcol(c.edges))
+    foreach(e -> add_edge!(network, e...), stored_edges(c))
     out = (; systems=[rules_from_vmf(seed, v) for v in firsts], network, vmfs=[orbit(v, symmetries) for v in firsts],
            verdicts=stored_verdicts(c), nstructures=Int.(c.nstructures), expanded=Vector{Bool}(c.expanded),
            nvariants=Int.(c.nvariants), lpoutcomes=stored_lpoutcomes(c),
@@ -251,8 +289,8 @@ does a search's, but for its starting systems, which have no parent to be made f
   none,
 - `parts`: the parts' targets and caps, as in `ws.params.warmstart`, which a run's saved `params`, its
   keywords, lack,
-- `merges`, `edges`, `expanded`, `nvariants`, `nstructures`, `maxsizes`: as `compact_output` has them, the
-  merge of a starting system 0,
+- `merges`, `firstparent`, `altchild`, `altparent`, `expanded`, `nvariants`, `nstructures`, `maxsizes`: as
+  `compact_output` has them, the merge of a starting system 0, and its first parent,
 - `lpanomalies`: the systems whose LP was an anomaly, every other having ended `OPTIMAL` but the starting
   systems, derived with none,
 - the failed records, as `compact_output` has them.
@@ -264,8 +302,8 @@ function compact_warmstart(ws)
     # No system at all when the starting level's cap left out every choice: 0 species stored.
     n, N = isempty(firsts) ? (0, 0) : (first(firsts).nsites, sum(length, first(firsts).vertices))
     N <= 64 && n <= 16 || throw(ArgumentError("merges are packed for at most 64 species of 16 sites"))
-    edges = reshape(Int32[x for e in Graphs.edges(ws.network) for x in (Graphs.src(e), Graphs.dst(e))], 2, :)
-    parents = _firstparents((; expanded=ws.expanded, edges))
+    network = _packparents(((Graphs.src(e), Graphs.dst(e)) for e in Graphs.edges(ws.network)), ws.expanded)
+    parents = _firstparents((; expanded=ws.expanded, network.firstparent))
     all(==(0), parents[1:nstart]) && all(>(0), parents[nstart+1:end]) ||
         error("the starting systems are not the first $nstart, those without a parent")
     # A system's first form from its first parent's: `_firstmaker` among that parent alone, since a parent
@@ -285,8 +323,8 @@ function compact_warmstart(ws)
     start = Int16.(reduce(hcat, ws.start; init=Matrix{Int}(undef, length(ws.params.warmstart.parts), 0)))
     c = (; nspecies=Int8(N), startforms, start, floor=Int8(ws.floor), witness=Int32(something(ws.witness, 0)),
          cutoff=ws.cutoff, parts=ws.params.warmstart.parts,
-         merges, edges, expanded=BitVector(ws.expanded), nstructures=_narrow(ws.nstructures),
-         nvariants=Int16.(ws.nvariants), lpanomalies=Int32.(findall(==(1), lp)))
+         merges, network..., expanded=BitVector(ws.expanded), nstructures=_narrow(ws.nstructures),
+         nvariants=_narrowsize(ws.nvariants), lpanomalies=Int32.(findall(==(1), lp)))
     any(>(0), ws.maxsizes) && (c = (; c..., maxsizes=_narrowsize(ws.maxsizes)))
     # The failed records as `compact_output` stores them: none is of the starting level, so each is made by
     # a merge from an expanded system, any that does making its form.
@@ -334,7 +372,7 @@ function expand_warmstart(c, targets; params=nothing)
     end
     failedforms = [merge_vertices(firsts[p], _unpackmerge(m)...) for (p, m) in zip(c.failedparents, c.failedmerges)]
     network = SimpleDiGraph(length(firsts))
-    foreach(e -> add_edge!(network, e[1], e[2]), eachcol(c.edges))
+    foreach(e -> add_edge!(network, e...), stored_edges(c))
     lp = [Int8(v <= nstart ? -1 : 0) for v in eachindex(firsts)]
     lp[c.lpanomalies] .= 1
     out = (; systems=[rules_from_vmf(seed, v) for v in firsts], network, vmfs=[orbit(v, symmetries) for v in firsts],

@@ -45,6 +45,7 @@ lib/
   analysis/geometry.jl  a polyomino's bonds, loops, symmetry and orbits (needs targets.jl)
   plotting/             tree, species-table, multiplicity-grid, binding-rule and Hasse plots
 run/                        the stages of a run, A to G, one file each
+                            and convert_parents.jl, for files of searches saved before 2026-12-11
 plotting/                   scripts making figures from saved searches
 test/                       regression test of the search and its storage
 slurm/                      running the stages on a Slurm cluster, see its README

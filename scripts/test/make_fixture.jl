@@ -18,7 +18,7 @@ function make_fixture(path=joinpath(@__DIR__, "fixture.jld2"))
         stats[(class, key)] = filter(((k, _),) -> !startswith(string(k), "time_"), st)
         params[(class, key)] = ps
     end
-    jldsave(path; results, stats, params)
+    jldsave(path, true; results, stats, params)
     println("saved ", length(results), " searches to ", path)
 end
 
