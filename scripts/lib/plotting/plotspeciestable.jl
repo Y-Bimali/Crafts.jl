@@ -41,20 +41,24 @@ last. Each set is a box of its structures, ordered the same way, largest `n_{t_i
 the structure of more cells, then to their order in the set. Each structure is colored by its `n_{t_i}` on
 a discrete `colormap`, a color per count from `colorlimits[1]` to `colorlimits[2]`, by default the least
 and largest `n_{t_i}` drawn, spread over the part `colorrange` of the colormap and shown in the bar under
-the title. So figures given the same `colorlimits` give a count the same color.
+the title. So figures given the same `colorlimits` give a count the same color. The sets for which
+`tinted(k)` holds, `k` the set's key, are boxed in `tintcolor`, a light lavender, rather than gray, and,
+with `tintlabel`, a swatch beside the bar says what the tint marks.
 
 Keywords, the sizes in cells, a cell `cellpx` pixels across:
 - `partgap`, `setgap`: the space between two structures of a set and between two sets,
 - `pad`: the box's margin around its structures, `linegap`, `bandgap`: the space between two lines of a
   band and between two bands, `labelwidth`: the width of the label column,
+- `tinted`, `tintcolor`, `tintlabel`: which sets to tint, see above, by default none,
 - `title`, `subtitle`, `setname`: the heading and what to call the sets in the band labels, "sets",
 - `filename`, `px_per_unit`: where to save the figure, if anywhere, and at what resolution.
 """
 function plot_species_table(sets, singles; shape=identity, species=lowest_species, colormap=:batlow,
                             colorlimits=nothing, colorrange=(0.0, 0.84), linewidth=150, cellpx=6, partgap=1, setgap=2, pad=0.6,
-                            linegap=1.2, bandgap=3.0, labelwidth=11, justify=true, title="", subtitle="",
-                            setname="sets", filename=nothing, px_per_unit=2)
+                            linegap=1.2, bandgap=3.0, labelwidth=11, justify=true, tinted=k -> false, tintcolor="#e4dcf4",
+                            tintlabel="", title="", subtitle="", setname="sets", filename=nothing, px_per_unit=2)
     ink, muted, rule, boxfill, boxline = "#0b0b0b", "#52514e", "#d9d7d1", "#f7f6f4", "#b9b6ae"
+    tintline = "#a596cc"
     nt = Dict(k => species(r) for (k, r) in sets)
     members = unique(s for k in keys(sets) for s in k)
     missing_ = [s for s in members if !haskey(singles, s)]
@@ -81,6 +85,7 @@ function plot_species_table(sets, singles; shape=identity, species=lowest_specie
     bands = sort!(unique(values(nt)))
 
     cells, cellcolors, boxes, labels, rules = Rect2f[], eltype(colors)[], Rect2f[], [], Float64[]
+    boxtinted = Bool[]
     y = 0.0  # the top of the next line, going down
     labelheight = 56 / cellpx  # of a band's label, the count and two lines under it, so that it fits
     for (b, n) in enumerate(bands)
@@ -108,6 +113,7 @@ function plot_species_table(sets, singles; shape=identity, species=lowest_specie
             for k in line
                 w = width(k)
                 push!(boxes, Rect2f(x, y - height, w, height))
+                push!(boxtinted, tinted(k))
                 cx = x + pad
                 for s in _drawnorder(k)
                     m = mats[s]
@@ -142,6 +148,13 @@ function plot_species_table(sets, singles; shape=identity, species=lowest_specie
              vertical=false, flipaxis=false, width=Fixed(44 * (hi - lo + 1)), height=Fixed(12),
              ticklabelcolor=muted, ticklabelsize=12)
     Label(bar[1, 2], "species of each structure searched alone"; fontsize=13, color=muted, valign=:top)
+    if !isempty(tintlabel)
+        Box(bar[1, 3]; color=tintcolor, strokecolor=tintline, strokewidth=0.75, width=Fixed(22), height=Fixed(12),
+            valign=:top)
+        Label(bar[1, 4], tintlabel; fontsize=13, color=muted, valign=:top)
+        colgap!(bar, 2, 24)
+        colgap!(bar, 3, 6)
+    end
     row += 1
 
     xlo, xhi = -labelwidth, linewidth + 0.5
@@ -153,7 +166,8 @@ function plot_species_table(sets, singles; shape=identity, species=lowest_specie
     for r in rules
         lines!(ax, [xlo, xhi], [r, r]; color=rule, linewidth=1)
     end
-    poly!(ax, boxes; color=boxfill, strokecolor=boxline, strokewidth=0.75)
+    all(boxtinted) || poly!(ax, boxes[.!boxtinted]; color=boxfill, strokecolor=boxline, strokewidth=0.75)
+    any(boxtinted) && poly!(ax, boxes[boxtinted]; color=tintcolor, strokecolor=tintline, strokewidth=0.75)
     poly!(ax, cells; color=cellcolors, strokecolor=:white, strokewidth=0.6)
     for (n, count, ytop_) in labels
         text!(ax, -2, ytop_; text="$n", fontsize=22, font=:bold, color=ink, align=(:right, :top))

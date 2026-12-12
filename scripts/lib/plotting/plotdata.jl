@@ -28,6 +28,13 @@ function network_to_tree(network::SimpleDiGraph)
     return tree
 end
 
+# Each system's first parent, by node, 0 for the seed, from `r`, a search's `compact_output`: its
+# `firstparent`, a system's number among the expanded ones; as `_firstparents` of lib/store.jl, without Crafts.
+function stored_firstparents(r)
+    nodes = findall(r.expanded)
+    return [p == 0 ? 0 : nodes[p] for p in r.firstparent]
+end
+
 """
     system_nspecies(r)
 
@@ -38,8 +45,8 @@ function system_nspecies(r)
     nspecies = zeros(Int, length(r.expanded))
     nspecies[1] = r.nseed
     # Every system comes after its parents.
-    for (parent, child) in sort!(collect(eachcol(r.edges)); by=last)
-        nspecies[child] = nspecies[parent] - 1
+    for (child, parent) in enumerate(stored_firstparents(r))
+        child == 1 || (nspecies[child] = nspecies[parent] - 1)
     end
     return nspecies
 end

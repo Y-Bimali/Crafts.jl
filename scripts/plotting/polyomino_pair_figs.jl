@@ -50,8 +50,9 @@ classlabel(c) = join(c, "+")
 
 Return a `Dict` from each class, `(n,)` or `(n1, n2)`, to a named tuple of its file's `stats`, `times`
 and `mirrors`, the keys it searched, `searched`, `final`, the final species count of every key,
-`minstructures`, the fewest structures allowed by any system on the lowest level of every key, the
-mirror-linked ones given those of their image, and `params`, the search parameters of its searches, the
+`minstructures`, the fewest structures allowed by any system on the lowest level of every key, for a
+pair class `separated`, whether every system on the lowest level of every key keeps its two targets apart,
+see `_lowest_separated`, the mirror-linked ones given those of their image, and `params`, the search parameters of its searches, the
 same for all of a class. `file` gives the path of a class's file, so that classes can come from different
 runs.
 """
@@ -61,11 +62,14 @@ function load_searches(classes=[[(n,) for n in SINGLE_SIZES]; PAIR_CLASSES]; fil
         results, mirrors = saved["results"], saved["mirrors"]
         final = Dict{Any,Int}(k => lowest_species(r) for (k, r) in results)
         minstructures = Dict{Any,Int}(k => _lowest_minstructures(r) for (k, r) in results)
+        # A mirror image keeps its targets apart where its image does.
+        separated = Dict{Any,Bool}(k => _lowest_separated(r, c[1]) for (k, r) in results if length(c) == 2)
         for (k, src) in mirrors
             final[k], minstructures[k] = final[src], minstructures[src]
+            length(c) == 2 && (separated[k] = separated[src])
         end
         c => (; stats=saved["stats"], times=saved["times"], mirrors, searched=sort!(collect(keys(results))), final,
-              minstructures, params=first(values(saved["params"])))
+              minstructures, separated, params=first(values(saved["params"])))
     end)
 end
 
@@ -74,6 +78,35 @@ end
 function _lowest_minstructures(r)
     species = system_nspecies(r)
     return Int(minimum(r.nstructures[species .== minimum(species)]))
+end
+
+"""
+    _lowest_separated(r, n1)
+
+Whether every system on the lowest level of `r`, a pair's `compact_output`, keeps the pair's two targets
+apart, its rule set two rule sets side by side, one per target: none of its species merges a species of
+the first target, the seed's first `n1`, with one of the second. Each system's vertices, as sets of seed
+species, are replayed from the seed's along first parents, as `stored_forms` rebuilds its form, each
+merge `(i, j, Δψ)` putting vertex `j` into `i` and dropping it; only which target each vertex is of is kept.
+A merge of a vertex of each target makes a system, and all made from it, mix the two. Reads the merges
+directly, without `Crafts`, as `store.jl` packs them.
+"""
+function _lowest_separated(r, n1)
+    0 < n1 < r.nseed || throw(ArgumentError("a first target of $n1 of $(r.nseed) seed species"))
+    nsys = length(r.expanded)
+    parents = stored_firstparents(r)
+    # The target of each vertex of a system that keeps them apart, `nothing` for one that mixes them.
+    sides = Vector{Union{Nothing,Vector{Int8}}}(nothing, nsys)
+    sides[1] = Int8[s <= n1 ? 1 : 2 for s in 1:r.nseed]
+    for v in 2:nsys  # every system after its parents
+        side = sides[parents[v]]
+        isnothing(side) && continue
+        m = r.merges[v]
+        i, j = Int(m >> 10) + 1, Int(m >> 4 & 0x3f) + 1
+        side[i] == side[j] && (sides[v] = deleteat!(copy(side), j))
+    end
+    species = system_nspecies(r)
+    return all(!isnothing, sides[species .== minimum(species)])
 end
 
 # The keys counted: those searched, or with `double`, every key, mirror images too.
@@ -547,11 +580,12 @@ function _smoothline(xs, ys; k=12)
 end
 
 """
-    figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb, spread=:pie,
+    figure_pair_vs_singles(data=load_searches(); classes=WHEEL_ORDER, double=false, palette=:ryb, spread=:pie,
                            pieweights=:class, width=0.8, rmin=0.06, bottom=:wide, smooth=true, unit=34,
                            tag="", filename=…)
 
-Every pair of every pair class, colored by class, as `palette` in `PAIR_PALETTES` colors them. Top row:
+Every pair of every pair class of `classes`, in their order, colored by class, as `palette` in
+`PAIR_PALETTES` colors them, or as `palette`, a `Dict` from class to color. Top row:
 the pair's final species count, y, against the sum, the min and the max of its targets' alone, x; with
 `spread = :pie`, one pie chart per position, split by class, as `_pies!` draws them, the largest in each
 plot of radius `width / 2`: with `pieweights = :class`, each pair weighing one over its class's number of
@@ -564,16 +598,16 @@ plot's x axis ends just past its data. The species axes of the top row have `uni
 the bottom plot under the whole top row, less the legend, and `bottom = :equal` gives its x axis the top
 row's scale. Returns the figure.
 """
-function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb, spread=:pie,
+function figure_pair_vs_singles(data=load_searches(); classes=WHEEL_ORDER, double=false, palette=:ryb, spread=:pie,
                                 pieweights=:class, width=0.8, rmin=0.06, bottom=:wide, smooth=true, unit=34,
                                 markersize=nothing, tag="",
-                                filename=figspath(OUTDIR..., "pair-vs-singles" * (palette == :ryb ? "" : "_$palette") *
+                                filename=figspath(OUTDIR..., "pair-vs-singles" * (palette isa Symbol && palette != :ryb ? "_$palette" : "") *
                                                   (spread == :pie ? (pieweights == :class ? "" : "_pie-$pieweights") : "_$spread") *
                                                   "$(bottom == :wide ? "" : "_$bottom")$(doubletag(double))$tag.png"))
     _theme!()
     bottom in (:equal, :wide) || throw(ArgumentError("bottom is :equal or :wide"))
-    colors = PAIR_PALETTES[palette]
-    pts = Dict(c => pairpoints(data, c; double) for c in PAIR_CLASSES)
+    colors = palette isa Symbol ? PAIR_PALETTES[palette] : palette
+    pts = Dict(c => pairpoints(data, c; double) for c in classes)
     allpts = reduce(vcat, values(pts))
     hi = maximum(p -> p.pair, allpts)
     # The axes start at 0, (0, 0) the lower left corner, and end just past the data.
@@ -585,15 +619,16 @@ function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb
     pieweights in (:class, :count) || throw(ArgumentError("pieweights is :class or :count"))
     byclass = spread == :pie && pieweights == :class
     how = byclass ? "Each pie: every class's share of its own pairs, its area their sum, so each class counts equally." :
+          spread == :pie ? "Each pie: the pairs there, split by class, its area in proportion to their number (at least a minimum size)." :
           "Every pair of every class, colored by class."
     _heading!(fig, "Final species of each pair against its targets' alone",
-              "$how Axes in species share one scale; dashed: x = y.\n$(uppercasefirst(counttext(double))).";
+              "$how\nAxes in species share one scale; dashed: x = y. $(uppercasefirst(counttext(double))).";
               span=1)
     # One column, the rows nested layouts, since content spanning columns does not size them.
     top = fig[1, 1] = GridLayout()
     xfuns = ((p -> p.a + p.b, "sum"), (p -> min(p.a, p.b), "min"), (p -> max(p.a, p.b), "max"))
-    classidx = Dict(c => i for (i, c) in enumerate(WHEEL_ORDER))
-    cps = [(c, p) for c in WHEEL_ORDER for p in pts[c]]
+    classidx = Dict(c => i for (i, c) in enumerate(classes))
+    cps = [(c, p) for c in classes for p in pts[c]]
     ys = [p.pair for (_, p) in cps]
     cs = [classidx[c] for (c, _) in cps]
     for (col, (f, name)) in enumerate(xfuns)
@@ -607,7 +642,7 @@ function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb
         ablines!(a, 0, 1; color=MUTED, linestyle=:dash, linewidth=1)
         if spread == :pie
             weights = byclass ? [1 / length(pts[c]) for (c, _) in cps] : ones(length(cps))
-            _pies!(a, xs, ys, cs, i -> colors[WHEEL_ORDER[i]]; weights, rmax=width / 2, rmin)
+            _pies!(a, xs, ys, cs, i -> colors[classes[i]]; weights, rmax=width / 2, rmin)
         else
             dx, dy = _spread(xs, ys, cs; mode=spread, width)
             scatter!(a, xs .+ dx, ys .+ dy; color=[colors[c] for (c, _) in cps], markersize=ms, strokewidth=0)
@@ -621,7 +656,7 @@ function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb
              (bottom == :equal ? (; width=unit * (hi + 1.2)) : (;))..., limits=(lim(hi), (0, nothing)),
              title="Distribution of the pairs' final species, per class", xlabel="final species of the pair",
              ylabel="fraction of the class", xticks=0:hi)
-    for c in WHEEL_ORDER
+    for c in classes
         counts = _countmap(p.pair for p in pts[c])
         xs = collect(minimum(keys(counts)):maximum(keys(counts)))
         fs = [get(counts, x, 0) / length(pts[c]) for x in xs]
@@ -630,8 +665,8 @@ function figure_pair_vs_singles(data=load_searches(); double=false, palette=:ryb
         scatter!(a, xs, fs; color=colors[c], markersize=8, strokecolor=:white, strokewidth=1.5)
     end
     elems = [[MarkerElement(marker=:circle, color=colors[c], markersize=10),
-              LineElement(color=colors[c], linewidth=2)] for c in WHEEL_ORDER]
-    labels = ["$(classlabel(c))  ($(length(pts[c])))" for c in WHEEL_ORDER]
+              LineElement(color=colors[c], linewidth=2)] for c in classes]
+    labels = ["$(classlabel(c))  ($(length(pts[c])))" for c in classes]
     Legend(bl[1, 2], elems, labels, "Pair class (pairs)"; framevisible=false, titlefont=:bold, titlehalign=:left,
            halign=:left, valign=:center, nbanks=bottom == :equal ? 2 : 1, labelsize=13, tellwidth=true)
     colgap!(bl, 30)
@@ -643,14 +678,16 @@ end
 
 ### Figure 3b: distributions of the pair's species given its targets'
 
-# The caps of a class's searches, as "maxpolys 8000, no greed".
+# The caps of a class's searches, as "maxsize 50, maxpolys 8000, no greed", and ", warm-started" if they were.
 function captext(params)
     greed = isnothing(params.greed) ? "no greed" : "greed $(params.greed) $(params.greedmode)"
-    return "maxpolys $(params.maxpolys), $greed"
+    warm = hasproperty(params, :warmstart) ? ", warm-started" : ""
+    return "maxsize $(params.maxsize), maxpolys $(params.maxpolys), $greed$warm"
 end
 
-# The classes of `classes` grouped by the caps of their searches, as "singles 4, 5; 4+4: maxpolys 8000, no greed".
-function sourcetext(data, classes)
+# The classes of `classes` grouped by the caps of their searches, as "singles 4, 5; 4+4: maxpolys 8000, no greed",
+# the groups joined by `sep`.
+function sourcetext(data, classes; sep="; ")
     groups = Pair{String,Vector}[]
     for c in classes
         cap = captext(data[c].params)
@@ -662,31 +699,33 @@ function sourcetext(data, classes)
         pairs = [classlabel(c) for c in cs if length(c) == 2]
         return join([isempty(singles) ? String[] : ["singles $(join(singles, ", "))"]; pairs], ", ")
     end
-    return join(("$(labels(cs)): $cap" for (cap, cs) in groups), "; ")
+    return join(("$(labels(cs)): $cap" for (cap, cs) in groups), sep)
 end
 
 """
-    figure_pair_densities(data=load_searches(); double=false, palette=:ryb, mincolormap=:batlow,
-                          mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240, panelheight=100, tag="",
-                          filename=…)
+    figure_pair_densities(data=load_searches(); classes=WHEEL_ORDER, double=false, palette=:ryb,
+                          mincolormap=:batlow, mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240,
+                          panelheight=100, tag="", filename=…)
 
 The distribution of the final species count of the pairs, `n_spc`, given those of their targets alone,
-`n¹` and `n²`, every pair class at once, in four columns of plots: a plot per value of `n¹ + n²` in columns
+`n¹` and `n²`, every pair class of `classes` at once, in their order, in four columns of plots: a plot per value of `n¹ + n²` in columns
 1 and 3, and of `max(n¹, n²)` in columns 2 and 4. In columns 1 and 2, a curve per pair class, colored as
-`palette` in `PAIR_PALETTES` colors them; in columns 3 and 4, a curve per `min(n¹, n²)`, colored on the
+`palette` in `PAIR_PALETTES` colors them, or as `palette`, a `Dict` from class to color; in columns 3 and 4, a curve per `min(n¹, n²)`, colored on the
 discrete `mincolormap` over its part `mincolorrange`. A curve gives the fraction of its pairs, those of its
 plot and its class or min, ending at each `n_spc`, joined by a Catmull-Rom curve with `smooth`, straight
 lines otherwise; the number of its pairs is in its color under the plot's title. All plots share their
 axes, the dashed line at the plot's own value. The subtitle gives the parameters of the searches of each
 class. Returns the figure.
 """
-function figure_pair_densities(data=load_searches(); double=false, palette=:ryb, mincolormap=:batlow,
-                               mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240, panelheight=100, tag="",
-                               filename=figspath(OUTDIR..., "pair-densities" * (palette == :ryb ? "" : "_$palette") *
+function figure_pair_densities(data=load_searches(); classes=WHEEL_ORDER, double=false, palette=:ryb,
+                               mincolormap=:batlow, mincolorrange=(0.0, 0.84), smooth=true, panelwidth=240,
+                               panelheight=100, tag="",
+                               filename=figspath(OUTDIR..., "pair-densities" *
+                                                 (palette isa Symbol && palette != :ryb ? "_$palette" : "") *
                                                  "$(doubletag(double))$tag.png"))
     _theme!()
-    colors = PAIR_PALETTES[palette]
-    cps = [(c, p) for c in WHEEL_ORDER for p in pairpoints(data, c; double)]
+    colors = palette isa Symbol ? PAIR_PALETTES[palette] : palette
+    cps = [(c, p) for c in classes for p in pairpoints(data, c; double)]
     lo, hi = extrema(p.pair for (_, p) in cps)
     nmin(p) = min(p.a, p.b)
     mins = sort!(unique(nmin(p) for (_, p) in cps))
@@ -699,7 +738,7 @@ function figure_pair_densities(data=load_searches(); double=false, palette=:ryb,
     nspc(i=nothing; kw...) = isnothing(i) ? rich("n", subscript("spc"); kw...) : rich("n", subsup("spc", "$i"); kw...)
     bysum = (f=p -> p.a + p.b, title=v -> rich(nspc(1), " + ", nspc(2), " = $v"), name="sum")
     bymax = (f=p -> max(p.a, p.b), title=v -> rich("max(", nspc(1), ", ", nspc(2), ") = $v"), name="max")
-    byclass = (f=((c, p),) -> c, keys=WHEEL_ORDER, color=c -> colors[c], name="pair class")
+    byclass = (f=((c, p),) -> c, keys=classes, color=c -> colors[c], name="pair class")
     bymin = (f=((c, p),) -> nmin(p), keys=mins, color=m -> mincolors[m], name="min")
     columns = [(bysum, byclass), (bymax, byclass), (bysum, bymin), (bymax, bymin)]
 
@@ -707,15 +746,16 @@ function figure_pair_densities(data=load_searches(); double=false, palette=:ryb,
     _heading!(fig, "Final species of each pair, given its targets' alone",
               rich("Each curve: the fraction of its pairs ending at each final species count of the pair, ", nspc(),
                    ", where ", nspc("i"), " is that of target i searched alone. Dashed: the plot's own value.\n",
-                   "$(uppercasefirst(counttext(double))). Searches: ",
-                   sourcetext(data, [[(n,) for n in sort!(unique(n for c in PAIR_CLASSES for n in c))]; WHEEL_ORDER]), "."))
+                   "$(uppercasefirst(counttext(double))). Searches:\n",
+                   sourcetext(data, [[(n,) for n in sort!(unique(n for c in classes for n in c))]; classes]; sep=";\n"), "."))
     legend(curve) = ([[MarkerElement(marker=:circle, color=curve.color(k), markersize=9),
                        LineElement(color=curve.color(k), linewidth=2)] for k in curve.keys],
                      ["$(curve === byclass ? classlabel(k) : k)  ($(count(cp -> curve.f(cp) == k, cps)))" for k in curve.keys])
     for (span, curve, title) in ((1:2, byclass, rich("Curves: pair class (pairs)")),
                                  (3:4, bymin, rich("Curves: min(", nspc(1), ", ", nspc(2), ") (pairs)")))
         Legend(fig[1, span], legend(curve)..., title; orientation=:horizontal, framevisible=false, titlefont=:bold,
-               titleposition=:left, labelsize=13, nbanks=2, tellwidth=false, halign=:left)
+               titleposition=:left, labelsize=13, nbanks=curve === byclass && length(classes) > 6 ? 4 : 2,
+               tellwidth=false, halign=:left)
     end
 
     for (j, (row, curve)) in enumerate(columns)
@@ -763,16 +803,17 @@ end
 const POLY_MATRICES = load(datapath(SOURCE..., "polyominoes.jld2"), "matrices")
 
 """
-    figure_species_tables(data=load_searches(); double=false, classes=PAIR_CLASSES, kwargs...)
+    figure_species_tables(data=load_searches(); double=false, nogain=false, classes=PAIR_CLASSES, kwargs...)
 
 For each pair class of `classes`, a figure of its pairs as `plot_species_table` draws them, in a band per
 final species count of the pair, each polyomino colored by the final species count of its search alone,
-saved as species-table_<a>-<b>_<once|double>.png. All share one colormap, over the counts of the
-polyominoes of every class of `classes`, unless `colorlimits` is given. The other `kwargs` go to
-`plot_species_table`. Returns the figures, by class.
+saved as species-table_<a>-<b>[_double][_nogain].png. All share one colormap, over the counts of the
+polyominoes of every class of `classes`, unless `colorlimits` is given. With `nogain`, the pairs that
+gained nothing from being searched together, see `isnogain`, are tinted lavender. The other `kwargs` go
+to `plot_species_table`. Returns the figures, by class.
 """
-function figure_species_tables(data=load_searches(); double=false, classes=PAIR_CLASSES, colorlimits=nothing,
-                               kwargs...)
+function figure_species_tables(data=load_searches(); double=false, nogain=false, classes=PAIR_CLASSES,
+                               colorlimits=nothing, kwargs...)
     tables = map(classes) do c
         d = data[c]
         sets = Dict(((c[1], k[1]), (c[2], k[2])) => d.final[k] for k in countedkeys(d, double))
@@ -783,14 +824,26 @@ function figure_species_tables(data=load_searches(); double=false, classes=PAIR_
     isnothing(colorlimits) &&
         (colorlimits = extrema(singles[s] for (_, sets, singles) in tables for k in keys(sets) for s in k))
     return Dict(map(tables) do (c, sets, singles)
+        tint = nogain ? (; tinted=((s1, s2),) -> isnogain(data, c, (s1[2], s2[2])), tintlabel="gained nothing") : (;)
+        nogaintext = nogain ? "\nLavender: the pairs that gained nothing, ending at the sum of their polyominoes' species alone, every rule set on their lowest level being one per polyomino side by side." : ""
         fig = plot_species_table(sets, singles; shape=s -> POLY_MATRICES[s[1]][s[2]], setname="pairs", colorlimits,
                                  title="$(classlabel(c)) pairs by their final species",
-                                 subtitle="Each band: the pairs whose search ends at that many species, ordered by the final species of their polyominoes searched alone, largest first.\nEach polyomino colored by its own final species, as in the bar. $(uppercasefirst(counttext(double))).",
-                                 filename=figspath(OUTDIR..., "species-table_$(c[1])-$(c[2])$(doubletag(double)).png"),
-                                 kwargs...)
+                                 subtitle="Each band: the pairs whose search ends at that many species, ordered by the final species of their polyominoes searched alone, largest first.\nEach polyomino colored by its own final species, as in the bar. $(uppercasefirst(counttext(double))).$nogaintext",
+                                 filename=figspath(OUTDIR..., "species-table_$(c[1])-$(c[2])$(doubletag(double))$(nogain ? "_nogain" : "").png"),
+                                 tint..., kwargs...)
         c => fig
     end)
 end
+
+"""
+    isnogain(data, c, k)
+
+Whether pair `k` of pair class `c` gained nothing from being searched together: its final species count
+is the sum of its two polyominoes' searched alone, and every system on its lowest level keeps the two apart,
+its rule set one per polyomino side by side, see `_lowest_separated`.
+"""
+isnogain(data, c, k) = data[c].separated[k] &&
+                       data[c].final[k] == data[(c[1],)].final[k[1]] + data[(c[2],)].final[k[2]]
 
 ### Figure 5: the lowest level, species against structures
 
