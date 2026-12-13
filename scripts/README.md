@@ -38,6 +38,8 @@ lib/
                         stages.jl loads it
   classes/polyominoes.jl  the polyominoes: targets, keys, files, default keywords, a run's entries;
                           loads core.jl
+  classes/sets.jl       sets of three to five polyominoes, searched together: their entries and stage A;
+                          loads polyominoes.jl, geometry.jl and stages.jl
   targets.jl            loads the targets/ files
   targets/              named shapes (SQMATS, TRMATS), one-sided polyominoes, polyforms from matrices
   paths.jl              where data and figures go
@@ -45,6 +47,7 @@ lib/
   analysis/geometry.jl  a polyomino's bonds, loops, symmetry and orbits (needs targets.jl)
   plotting/             tree, species-table, multiplicity-grid, binding-rule and Hasse plots
 run/                        the stages of a run, A to G, one file each
+                            sets/, an A for each run of sets of polyominoes
                             and convert_parents.jl, for files of searches saved before 2026-12-11
 plotting/                   scripts making figures from saved searches
 test/                       regression test of the search and its storage
@@ -71,11 +74,12 @@ julia --project run/A_singles.jl && julia --project run/E_chunk.jl &&
 A pair class warm started also sets `SINGLES`, a results folder with the singles' searches of both sizes,
 and `BUDGET`, and runs A_pairs, B, C, D, E, F and G. The keywords not set are those of `SINGLES_PARAMS` and
 `PAIRS_PARAMS` in `lib/classes/polyominoes.jl`. A chunk saves after each search and skips those it has, so
-a chunk stopped picks up where it left off when run again. The triples, every three distinct polyominoes of
-up to `MAXCELLS` cells with no symmetry and a loop, run A_triples, E, F and G, with `SINGLES` and `PAIRS`,
-results folders to lift statuses from, and the keywords of `TRIPLES_PARAMS`; `slurm/triple-pilot-run.sh`
-submits them from a checkout of their own. LP anomalies, which point to a bug or a failed
-solve, are printed in full to the log in blocks starting `!!!`, so `grep '!!!'` finds them.
+a chunk stopped picks up where it left off when run again. Sets of three to five distinct
+polyominoes, each one search of all its pieces, have an A per run in `run/sets/`, as `quads-c1loops-le6.jl`,
+then E, F and G, with `SINGLES`, `PAIRS` and `TRIPLES`, searches to lift statuses from, and the keywords of
+`SETS_PARAMS`, see `lib/classes/sets.jl`; `slurm/sets-run.sh` submits a run from a checkout of its own.
+LP anomalies, which point to a bug or a failed solve, are printed in full to the log in blocks starting
+`!!!`, so `grep '!!!'` finds them.
 
 ## Reading results
 

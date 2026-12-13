@@ -1,4 +1,4 @@
-### Figures of the triples' searches of run/A_triples.jl, into figs/polyomino-searches:
+### Figures of the triples' searches of run/sets/triples-c1loops-le6.jl, into figs/polyomino-searches:
 ### - `figure_triple_species_table`: the triples drawn as a table by the triple's final species count, each
 ###   polyomino colored by its own, see `plot_species_table` of lib/plotting/plotspeciestable.jl, the triples
 ###   ending above every one of their pairs tinted.

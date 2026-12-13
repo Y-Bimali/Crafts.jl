@@ -4,7 +4,7 @@ A run searches one class, say the pairs of 6 and 7 cells, in stages, each a `.jl
 
 | Stage | Job | Makes, in `$CRAFTS_DATA/work/$NAME/` unless said |
 |---|---|---|
-| A `A_pairs.jl`, `A_singles.jl` | one job | `targets.jld2`, the searches to run; `search-trees/polyominoes/polyominoes.jld2` |
+| A `A_pairs.jl`, `A_singles.jl`, `sets/*.jl` | one job | `targets.jld2`, the searches to run; `search-trees/polyominoes/polyominoes.jld2` |
 | B `B_chunk.jl` | in A's job | `chunks-warm.jld2`, the searches dealt into NW chunks |
 | C `C_warmstart.jl` | array of NW | `warm/NNNN.jld2`, a chunk's warm starts |
 | D `D_merge.jl` | one job | `search-trees/polyominoes/pairs-6-7-warmstart.jld2`; `targets.jld2` narrowed to the misses |
@@ -17,6 +17,7 @@ Without warm starts, as for singles, a run is A, E, F and G. What each stage doe
 | File here | |
 |---|---|
 | `run.sh` | the settings of a run, and the `sbatch` line of each stage; run on the login node |
+| `sets-run.sh` | the same for a run of sets of polyominoes, its A given, one set per task |
 | `one.sbatch` | runs `.jl` files one after the other in one job (A+B, D+E, G, the tests) |
 | `chunk.sbatch` | runs a stage's `.jl` file for one task of an array (C, F) |
 | `status.sh` | the run's jobs as Slurm records them, beside how each job ended by its own log |

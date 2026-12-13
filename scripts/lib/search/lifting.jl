@@ -56,9 +56,8 @@ relabel_records(recs, g::TargetSymmetry) = (; recs..., vmfs=[apply_symmetry(g, v
     LiftPart
 
 What a search takes from a part, see `liftpart`: the part's species among the search's seed species, in the
-order of the part's own, `species`, its `source` for the output, 1 for a single target and 2 for a pair by
-convention, its `seed` and `symmetries`, the forms whose descendants inherit a lifted `Unbounded` or
-`TooLarge`, and `forms`, every record whose status lifts, by its form, with that status. A projection is
+order of the part's own, `species`, its `source` for the output, its number of targets, its `seed` and
+`symmetries`, the forms whose descendants inherit a lifted `Unbounded` or `TooLarge`, and `forms`, every record whose status lifts, by its form, with that status. A projection is
 looked up in `forms` through each of its images under `symmetries`, since a record keeps only one form of its
 orbit.
 

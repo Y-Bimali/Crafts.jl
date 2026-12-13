@@ -183,7 +183,7 @@ end
 
         # The warm-up runs, for each kind of entry, here a warm start's; a failing one says so and goes on.
         @test quiet(() -> warmup(warmstart_entry, first(entries), params["warm"])) isa Real
-        @test quiet(() -> warmup(search_entry, (; key=0, targets=fill([1 1], 4)), PAIRS_PARAMS)) === nothing
+        @test quiet(() -> warmup((e, p) -> error("failed"), (; key=0, targets=fill([1 1], 2)), PAIRS_PARAMS)) === nothing
 
         nw = 3
         quiet(() -> chunk_targets(work, "warm", nw))

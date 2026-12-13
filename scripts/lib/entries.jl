@@ -15,6 +15,9 @@
 ### Needs lib/core.jl loaded.
 
 
+# The names of the parts lifted from, by their number of targets, a `LiftPart`'s `source`.
+const _LIFT_NAMES = ("single", "pair", "triple")
+
 # The class files searches are read from, each read once.
 const _SEARCHFILES = Dict{String,Any}()
 _searchfile(path) = get!(() -> load_classfile(path), _SEARCHFILES, path)
@@ -41,8 +44,9 @@ The full search of `entry` with the keywords `params`, see `create_designs_targe
 the prior's kept, as with a larger greed, maxsize or maxpolys, or `ties=:keep` from `ties=:break`. With
 `lifts`, the searches of some of its targets, see `load_lifts`, it takes statuses from them rather than
 enumerate where they settle them, see `_search_designs_target_vmf`; the stats gain `time_parts`, the time
-to read and index them, aside from the search's own, the numbers of parts, `lift_singles` and
-`lift_pairs`, and their lookups, as `single_lookups_lifted`, `pair_lookups_absent`, see `LiftPart`. Returns
+to read and index them, aside from the search's own, the numbers of parts, `lift_singles`,
+`lift_pairs` and `lift_triples`, and their lookups, as `single_lookups_lifted`, `pair_lookups_absent`, see
+`LiftPart`. Returns
 the compact output, its time, stats and levels, its LP anomalies, its number of systems and lowest species.
 """
 function search_entry(entry, params)
@@ -60,11 +64,13 @@ function search_entry(entry, params)
     note = ""
     if hasproperty(entry, :lifts)
         for p in parts, (key, x) in p.counts
-            name = Symbol(p.source == 1 ? "single" : "pair", "_lookups_", key)
+            name = Symbol(_LIFT_NAMES[p.source], "_lookups_", key)
             st[name] = get(st, name, 0) + x
         end
-        st[:lift_singles], st[:lift_pairs] = count(p -> p.source == 1, parts), count(p -> p.source == 2, parts)
-        note = "lifting from $(st[:lift_singles]) singles and $(st[:lift_pairs]) pairs"
+        for (m, name) in enumerate(_LIFT_NAMES)
+            st[Symbol("lift_", name, "s")] = count(p -> p.source == m, parts)
+        end
+        note = "lifting from " * join(("$(st[Symbol("lift_", name, "s")]) $(name)s" for name in _LIFT_NAMES), ", ")
     end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
             nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), note)
@@ -123,8 +129,8 @@ end
 # ------ Warming up
 
 # The targets of `warmup`'s entries, as matrices: the I and O tetrominoes, whose pair searches in well under a
-# second once compiled, and the T for a third, untried. Smaller ones, a domino and trominoes, left more of
-# the compiling to the first warm start of pairs 4-4, 0.4 s rather than 0.1 s.
+# second once compiled, and the T for a third. Smaller ones, a domino and trominoes, left more of the
+# compiling to the first warm start of pairs 4-4, 0.4 s rather than 0.1 s.
 const _WARMUP_TARGETS = [[1 1 1 1], [1 1; 1 1], [1 1 1; 0 1 0]]
 
 # The keywords the search `ref` gives was made with.
@@ -145,11 +151,17 @@ end
 
 Run `search` once, with `params`, on an entry like `entry` but of small tetrominoes, its parts and
 prior, if it has them, searched here with the keywords of `entry`'s, and its lifts with `params`, and throw
-the result away: a fresh
-process compiles the code of the searches in its first one, some seconds, which would count in that
-search's time. Returns the time it took, or `nothing`, with a line saying why, if it failed.
+the result away: a fresh process compiles the code of the searches in its first one, some seconds, which
+would count in that search's time. An entry of more than three targets warms up as the tetromino triple
+does, keeping only its lifts at positions 1 to 3, which runs the same code: five tetrominoes took over 10
+minutes and 15 GB, even at maxsize 20 and maxpolys 300. Returns the time it took, or `nothing`, with a line
+saying why, if it failed.
 """
 function warmup(search, entry, params)
+    if length(entry.targets) > 3
+        entry = (; entry..., targets=entry.targets[1:3])
+        hasproperty(entry, :lifts) && (entry = (; entry..., lifts=filter(l -> all(<=(3), l.positions), entry.lifts)))
+    end
     k = length(entry.targets)
     k <= length(_WARMUP_TARGETS) || return _warmupfailed("no tiny entry of $k targets")
     targets = _WARMUP_TARGETS[1:k]
