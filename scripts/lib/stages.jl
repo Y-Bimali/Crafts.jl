@@ -71,7 +71,9 @@ of `CONTEXT_FILES`, which tell the code apart even without git.
 """
 function run_context()
     root = pkgdir(Crafts)
-    roly = only(d for d in values(Pkg.dependencies()) if d.name == "Roly")
+    # From the Manifest itself: Pkg.dependencies() also logs the environment's use in ~/.julia/logs, under a
+    # file lock, which on NFS failed with "Stale file handle" when many tasks started at once.
+    roly = only(Pkg.TOML.parsefile(joinpath(dirname(Base.active_project()), "Manifest.toml"))["deps"]["Roly"])
     dirty = _tryread(`git -C $root status --porcelain`)
     return Dict{String,Any}("started" => string(now()), "host" => gethostname(), "julia" => string(VERSION),
                             "threads" => Threads.nthreads(), "args" => copy(ARGS), "name" => get(ENV, "NAME", nothing),
@@ -79,7 +81,7 @@ function run_context()
                                                               get(ENV, "SLURM_ARRAY_TASK_ID", "")]), "_"),
                             "crafts_commit" => _gitcommit(root),
                             "crafts_dirty" => isnothing(dirty) ? nothing : !isempty(dirty),
-                            "roly" => "$(roly.version) $(something(roly.tree_hash, roly.git_revision, "?"))",
+                            "roly" => "$(roly["version"]) $(get(roly, "git-tree-sha1", get(roly, "repo-rev", "?")))",
                             "slack_tol" => SLACK_TOL,
                             "files" => Dict(f => _filehash(joinpath(root, f)) for f in CONTEXT_FILES))
 end
