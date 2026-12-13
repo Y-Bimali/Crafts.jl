@@ -38,9 +38,10 @@ end
 const _PART_NAMES = ("single", "pair", "triple")
 
 """
-    set_entries(pieces, k; singles=nothing, pairs=String[], triples=String[])
+    set_entries(pieces, k; select=s -> true, singles=nothing, pairs=String[], triples=String[])
 
-Return the entries of the searches of every set of `k` of `pieces`, polyominoes as `(n, i)`, one per set not
+Return the entries of the searches of every set of `k` of `pieces` that `select` takes, polyominoes as
+`(n, i)`, `select` given a set's sorted tuple of them and taking a set's mirror image with it, one per set not
 linked to its mirror image's, keyed by the set's pieces sorted and the costliest, by most cells, first, and
 those links, for `write_targets`. With `singles`, a results folder, `pairs`, results folders, or `triples`,
 set files, each entry has the `lifts` of its search, see `search_entry`: for each of its pieces, pairs and
@@ -49,8 +50,8 @@ first folder of `pairs` that has one, or in the first file of `triples` that has
 no lift; the third value is the number of entries lacking each kind of part: a `Dict` of `"single n"`,
 `"pair n1-n2"` and `"triple n1-n2-n3"` to counts.
 """
-function set_entries(pieces, k; singles=nothing, pairs=String[], triples=String[])
-    sets = Set(piecekey(s) for s in subsets(pieces, k))
+function set_entries(pieces, k; select=s -> true, singles=nothing, pairs=String[], triples=String[])
+    sets = Set(filter(select, [piecekey(s) for s in subsets(pieces, k)]))
     mirrors = Dict{Any,Any}(s => mirrorpieces(s) for s in sets if mirrorpieces(s) < s)
     keys = sort!([s for s in sets if !haskey(mirrors, s)]; by=s -> (-sum(first, s), s))
     files = Dict{String,Any}()   # each file's keys searched and mirror links, read once
@@ -104,26 +105,29 @@ function set_entries(pieces, k; singles=nothing, pairs=String[], triples=String[
 end
 
 """
-    write_sets(k, label, pieces, what)
+    write_sets(k, label, pieces, what; select=s -> true, lifts=true)
 
 Stage A of a run of sets, as a file of run/sets/ calls it: write the run's targets.jld2, the search of every
-set of `k` of `pieces`, see `set_entries`, into the set file of `label`, see `setsfile`, and
-polyominoes.jld2, the polyominoes the keys number, describing the pieces as `what` in the log. From the
+set of `k` of `pieces` that `select` takes, see `set_entries`, into the set file of `label`, see `setsfile`,
+and polyominoes.jld2, the polyominoes the keys number, describing the sets as `what` in the log. From the
 environment, as slurm/sets-run.sh sets it: MAXSIZE, MAXPOLYS, GREED and TIES, for the searches, see
-`search_params` and `SETS_PARAMS`; SINGLES, a results folder, PAIRS, results folders, and TRIPLES, set
-files, each list separated by `:`, holding the searches to lift statuses from, each optional; and NF, the
-number of chunks, which, if given, is checked against the number of sets.
+`search_params` and `SETS_PARAMS`; unless `lifts` is false, SINGLES, a results folder, PAIRS, results
+folders, and TRIPLES, set files, each list separated by `:`, holding the searches to lift statuses from,
+each optional; and NF, the number of chunks, which, if given, is checked against the number of sets.
 """
-function write_sets(k, label, pieces, what)
-    singles = get(ENV, "SINGLES", "")
-    pairs, triples = (filter(!isempty, split(get(ENV, name, ""), ':')) for name in ("PAIRS", "TRIPLES"))
+function write_sets(k, label, pieces, what; select=s -> true, lifts=true)
+    lift(name) = lifts ? get(ENV, name, "") : ""
+    singles = lift("SINGLES")
+    pairs, triples = (filter(!isempty, split(lift(name), ':')) for name in ("PAIRS", "TRIPLES"))
     for f in triples
         isfile(f) || error("no set file $f")
     end
-    entries, mirrors, lacking = set_entries(pieces, k; singles=isempty(singles) ? nothing : singles, pairs, triples)
+    entries, mirrors, lacking = set_entries(pieces, k; select, singles=isempty(singles) ? nothing : singles, pairs,
+                                            triples)
     println("=== $(length(entries)) $(SET_NAMES[k]) of $(length(pieces)) polyominoes, $what: ",
             join(("$n#$i" for (n, i) in pieces), " "))
-    println("    lifts from singles in ", isempty(singles) ? "none" : singles, "; pairs in ",
+    lifts || println("    no lifts, whatever SINGLES, PAIRS and TRIPLES say")
+    lifts && println("    lifts from singles in ", isempty(singles) ? "none" : singles, "; pairs in ",
             isempty(pairs) ? "none" : join(pairs, ", "), "; triples in ", isempty(triples) ? "none" : join(triples, ", "),
             isempty(lacking) ? "; none lacking" :
             "; lacking, of the sets searched: " * join(("$k for $v" for (k, v) in sort!(collect(lacking))), ", "))
