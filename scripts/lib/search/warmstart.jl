@@ -209,7 +209,8 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
     params = (; maxsize, maxpolys, greed, greedmode, ties, enable_rotations, prior=nothing,
               warmstart=(; merges, witness, order, budget, floor=floorspecies,
                          parts=[(; part.targets, part.caps) for part in ps]))
-    out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
+    vmfs = Vector{VertexMergedForm}[]
+    out = (systems=FormSystems(seed, vmfs), network=SimpleDiGraph(0), vmfs,
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
            failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[],
@@ -271,10 +272,11 @@ function warmstart_designs_target_vmf(targets::AbstractVector{<:Polyform}, parts
         start = _warmstart_bestfirst!(out, level, madeof, ctx; allow, iswitness, rank, stop)
     end
 
-    found = findall(r -> nspecies(r) <= floorspecies, out.systems)
+    found = findall(v -> length(first(v).vertices) <= floorspecies, out.vmfs)
     w = isempty(found) ? nothing : first(found)
-    verbose && println(isnothing(w) ? "no witness" : "witness: system $w, $(nspecies(out.systems[w])) species, " *
-                                                     "$(out.nstructures[w]) structures")
+    verbose && println(isnothing(w) ? "no witness" :
+                       "witness: system $w, $(length(first(out.vmfs[w]).vertices)) species, " *
+                       "$(out.nstructures[w]) structures")
     cutoff = isnothing(w) && stop.cut[]
     verbose && cutoff && println("budget of $budget enumerations spent")
     return (; out..., start, floor=floorspecies, witness=w, cutoff)

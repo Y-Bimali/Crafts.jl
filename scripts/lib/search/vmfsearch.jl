@@ -500,7 +500,6 @@ function _output!(out, level::SearchLevel, selected, parentnodes, symmetries)
     rest = filter(k -> _isvalid(level, k) && !level.records[k].kept, eachindex(level.records))
     for k in [selected; sort(rest; by=k -> (_nstructures(level, k), k))]
         r = level.records[k]
-        push!(out.systems, r.rules)
         add_vertex!(out.network)
         r.node = nv(out.network)
         foreach(p -> add_edge!(out.network, parentnodes[p], r.node), r.parents)
@@ -553,7 +552,8 @@ Search the merges of `seed`, the fully addressable design of `targets`, a level 
 whose exact targets are `Exact` or `WithVariants`, see `VariantVerdict`.
 
 Returns a named tuple, whose first three fields destructure as `systems, network, vmfs = …`:
-- `systems`: every valid rule set found, the seed first, whether or not greed expanded it.
+- `systems`: every valid rule set found, the seed first, whether or not greed expanded it, each made from
+  its first form when asked for, see `FormSystems`.
 - `network`: a `SimpleDiGraph` with an edge from every expanded system to each system it generated.
 - `vmfs`: for each system, the orbit of forms describing it, the first numbering `systems` itself, the
   others only up to relabeling, see `rules_from_vmf`.
@@ -638,7 +638,8 @@ function _search_designs_target_vmf(seed::BindingRules, targets::AbstractVector{
         outcomes = _prior_outcomes(prior, torep; maxsize, maxpolys, priorcaps=pc)
     end
     params = (; maxsize, maxpolys, greed, greedmode, ties, enable_rotations, prior=priorparams)
-    out = (systems=R[], network=SimpleDiGraph(0), vmfs=Vector{VertexMergedForm}[],
+    vmfs = Vector{VertexMergedForm}[]
+    out = (systems=FormSystems(seed, vmfs), network=SimpleDiGraph(0), vmfs,
            verdicts=Union{VariantVerdict,Nothing}[], nstructures=Int[], maxsizes=Int[], expanded=Bool[],
            nvariants=Int[], lpoutcomes=Int8[],
            failed=(vmfs=VertexMergedForm[], reasons=FailReason[], nstructures=Int[], maxsizes=Int[], lpoutcomes=Int8[],

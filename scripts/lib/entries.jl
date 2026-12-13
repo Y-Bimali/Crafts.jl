@@ -73,7 +73,7 @@ function search_entry(entry, params)
         note = "lifting from " * join(("$(st[Symbol("lift_", name, "s")]) $(name)s" for name in _LIFT_NAMES), ", ")
     end
     return (; result=compact_output(out), time=t, stats=st, levels=level_matrix(lv), anomalies,
-            nsystems=length(out.systems), lowest=minimum(nspecies, out.systems), note)
+            nsystems=length(out.systems), lowest=minimum(v -> length(first(v).vertices), out.vmfs), note)
 end
 
 """
@@ -122,7 +122,8 @@ function warmstart_entry(entry, params)
                                                   report=a -> push!(anomalies, a))
     note = isnothing(ws.witness) ? "no witness$(ws.cutoff ? ", budget spent" : "")" : "witness, floor $(ws.floor)"
     return (; result=compact_warmstart(ws), time=t, stats=st, levels=level_matrix(lv), anomalies,
-            nsystems=length(ws.systems), lowest=isempty(ws.systems) ? 0 : minimum(nspecies, ws.systems), note)
+            nsystems=length(ws.systems),
+            lowest=isempty(ws.vmfs) ? 0 : minimum(v -> length(first(v).vertices), ws.vmfs), note)
 end
 
 

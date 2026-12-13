@@ -247,3 +247,20 @@ function rules_from_vmf(seed::BindingRules, vmf::VertexMergedForm)
     end
     return rules
 end
+
+"""
+    FormSystems(seed, vmfs)
+
+The rule sets of a search's systems as a vector, each made from the first of its forms in `vmfs` by
+`rules_from_vmf` when it is asked for, rather than kept: kept, they took most of a search's memory, about
+30 KB a system against under 2 KB for its forms. `vmfs` is the output's own, so the vector grows as the
+search outputs systems. Its species are numbered as the search numbered them, its bond colors perhaps
+otherwise. A system's number of species, `length(first(vmfs[i]).vertices)`, needs no rule set.
+"""
+struct FormSystems{R<:BindingRules} <: AbstractVector{R}
+    seed::R
+    vmfs::Vector{Vector{VertexMergedForm}}
+end
+Base.size(s::FormSystems) = (length(s.vmfs),)
+Base.IndexStyle(::Type{<:FormSystems}) = IndexLinear()
+Base.getindex(s::FormSystems, i::Int) = rules_from_vmf(s.seed, first(s.vmfs[i]))

@@ -241,8 +241,9 @@ end
 
 Return the search's output, as `create_designs_target_vmf` returns it, from `c`, its `compact_output`, the
 search having been for `targets`, with `params`, the file's for it, if given, so that it can be extended.
-Each system is rebuilt from its first form by `rules_from_vmf`, so its species are numbered as the search
-numbered them, though its bond colors may be numbered otherwise. Sizes not kept come back as 0.
+Each system is rebuilt from its first form by `rules_from_vmf` when asked for, see `FormSystems`, so its
+species are numbered as the search numbered them, though its bond colors may be numbered otherwise. Sizes
+not kept come back as 0.
 """
 function expand_output(c, targets; params=nothing)
     seed = fully_addressable_designs(targets, UnitSquare)
@@ -251,7 +252,8 @@ function expand_output(c, targets; params=nothing)
     firsts = forms.systems
     network = SimpleDiGraph(length(firsts))
     foreach(e -> add_edge!(network, e...), stored_edges(c))
-    out = (; systems=[rules_from_vmf(seed, v) for v in firsts], network, vmfs=[orbit(v, symmetries) for v in firsts],
+    vmfs = [orbit(v, symmetries) for v in firsts]
+    out = (; systems=FormSystems(seed, vmfs), network, vmfs,
            verdicts=stored_verdicts(c), nstructures=Int.(c.nstructures), expanded=Vector{Bool}(c.expanded),
            nvariants=Int.(c.nvariants), lpoutcomes=stored_lpoutcomes(c),
            maxsizes=hasproperty(c, :maxsizes) ? Int.(c.maxsizes) : zeros(Int, length(firsts)),
@@ -375,7 +377,8 @@ function expand_warmstart(c, targets; params=nothing)
     foreach(e -> add_edge!(network, e...), stored_edges(c))
     lp = [Int8(v <= nstart ? -1 : 0) for v in eachindex(firsts)]
     lp[c.lpanomalies] .= 1
-    out = (; systems=[rules_from_vmf(seed, v) for v in firsts], network, vmfs=[orbit(v, symmetries) for v in firsts],
+    vmfs = [orbit(v, symmetries) for v in firsts]
+    out = (; systems=FormSystems(seed, vmfs), network, vmfs,
            verdicts=stored_verdicts(c), nstructures=Int.(c.nstructures), expanded=Vector{Bool}(c.expanded),
            nvariants=Int.(c.nvariants), lpoutcomes=lp,
            maxsizes=hasproperty(c, :maxsizes) ? Int.(c.maxsizes) : zeros(Int, length(firsts)),
@@ -424,7 +427,7 @@ function carry_search(out, sources::AbstractVector{<:Polyform}, targets::Abstrac
     g = TargetSymmetry(perm, turn, flip)
 
     vmfs = [[apply_symmetry(g, v) for v in forms] for forms in out.vmfs]
-    systems = [rules_from_vmf(seed, first(forms)) for forms in vmfs]
+    systems = FormSystems(seed, vmfs)
     f = out.failed
     failed = (vmfs=[apply_symmetry(g, v) for v in f.vmfs], reasons=copy(f.reasons), nstructures=copy(f.nstructures),
               maxsizes=copy(f.maxsizes), lpoutcomes=copy(f.lpoutcomes))
