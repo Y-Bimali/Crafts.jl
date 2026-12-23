@@ -24,9 +24,10 @@ polyomino pairs. Everything here is at the tag `warmstart-bench`; the commit aft
   pair before timing anything. Times are wall times.
 - Code: the data were measured with the warm start as it stood just before its commit, 4f64442, which then
   made the cap on starting systems unconditional and the default `ties` `:keep`; `measure.jl` passes
-  `ties` explicitly. The checks below and `diagnose.jl`'s output ran on 4f64442 with the next changes to the
-  search, those of the budget commit.
-- Input: the class files of `data/search-trees/polyominoes`, unchanged since 2026-11-24: the pairs' saved
+  `ties` explicitly. `diagnose.jl`'s output ran on 4f64442 with the next changes to the search, those of
+  the budget commit.
+- Input: the class files of `data/search-trees/polyominoes`, unchanged since 2026-11-24, now kept in
+  `polyomino-runs-archive/superseded/maxpolys-4000` (set `CRAFTS_DATA` to that folder): the pairs' saved
   searches (`pairs-4-4` to `pairs-6-6`, for the samples, the caps and the saved times) and the singles'
   (`singles-4` to `singles-6`, greed nothing, for the warm starts' parts).
 - Caps, from each class file: maxsize 50, maxpolys 4000, greed 5, greedmode `:parent`.
@@ -35,33 +36,31 @@ polyomino pairs. Everything here is at the tag `warmstart-bench`; the commit aft
   it is always on since 4f64442. It drops 20 of 23,961 starting choices in 6-6 and none in the
   smaller classes (`output/diagnosis.txt`, (0) and (3)).
 
-The CSV files were written by earlier scripts, run as above; `measure.jl`, `analyze.jl` and `diagnose.jl`
-consolidate them, and were checked against the files. Both samples come out the same. Rerunning 93 pairs of
-`classes.csv` (every 4-4 and 4-5 pair, 4 each of 5-6 and 6-6), 2 of `fair66.csv`, 3 of `all66.csv` and 1 of
-`prior66.csv` gives the same hits, floors and fewest species, and the same enumerations but in three places,
-all explained by the search, none by the consolidation. The breadth-first warm starts that stop at a witness
-(`cross_breadth`, `all_breadth`) differ by up to 6 either way: the stop is racy across threads, work under way
-when a thread finds the witness finishing (one pair, run 5 times: 1,291 or 1,292). The best-first ones
-(`cross_best`) run 2-6 fewer: the budget commit lets a witness stop a best-first expansion part way, where
-before the expansion finished. The prior run takes 12 records from the warm start, not 16: the budget commit
-also has the full search evaluate the 4 starting systems it meets rather than take their derived outcomes,
-which have no LP outcome. `analyze.jl` gives the same estimates as the original reports, the bootstrap
-intervals aside, resampled in another row order; `diagnose.jl`, the same level counts.
+The CSV files were written by earlier versions of these scripts, run as above; `measure.jl`, `analyze.jl`
+and `diagnose.jl` gather them into one script each.
 
 ## The CSV files
 
-`measure.jl fair`, then `classes`, `prior` and `all`. A pair's key is `a-b`, the two polyominoes' numbers;
-`floor` is the larger of the two singles' fewest species, a witness a valid system at or below it; `saved_`
-is the saved full search, `fresh_` the one run here; `_low` is the fewest species found, empty if none.
+Each file is written by one mode of `measure.jl`, run in the order `fair`, `classes`, `prior`, `all`
+(`classes` reuses the fresh search times `fair` measured on 6-6). Columns shared across the files:
+
+- `key`: the pair, `a-b`, the numbers of its two polyominoes.
+- `floor`: the larger of the two singles' fewest species. A witness is a valid system at or below it.
+- `saved_...`: the saved full search; `fresh_...`: the full search run here.
+- `..._low`: the fewest species found, empty if none.
+
+The files:
+
 
 - `classes.csv`: every pair of 4-4, 4-5 and 5-5 (`stratum` 0). 4-6, 5-6 and 6-6 have too many pairs, so each
-  class's pairs are ranked by their saved full search's time and cut into four strata, bands of that ranking:
+  class's pairs are ranked by their saved full search's time and then cut into four strata:
   the fastest half (`stratum` 1), the next 30% (2), the next 15% (3) and the slowest 5% (4); 10 pairs are
   drawn at random from each, `N` the stratum's size. Sampling the slow tail apart keeps it from being missed:
   its 5% of pairs take 38-53% of the class's fresh search time; the analysis then weights each pair by `N` /
   10. The fresh search: `fresh_source` `run`, `fair` when taken from `fair66.csv`, or `none` for five 6-6
   stratum-4 pairs not run, to shorten the run (saved searches of 1.4-2.1 h), whose time `analyze.jl`
-  estimates. Four warm starts, each with `_time`, `_hit`, `_low` and `_enum`, its enumerations:
+  estimates; `analysis.txt` prints both ranges after (0). Four warm starts, each with `_time`, `_hit`, `_low`
+  and `_enum`, its enumerations:
   `cross_breadth` and `cross_best` (`:cross`, witness, breadth- and best-first), `cross_full` (`:cross`,
   breadth-first, no witness stop, a hit if it reaches the floor) and `all_breadth` (`:all`, breadth-first,
   witness).
@@ -113,8 +112,7 @@ for but gives up on. `none` is no budget, the best-first row of (2).
 ## Why a miss is slow: 6-6 (6, 42)
 
 From `output/diagnosis.txt`, (0) and (1). The breadth-first `:cross` warm start of 6-6 (6, 42) misses, in 79 s
-against the fresh search's 4.1 s (times vary between runs: an earlier one gave 87 s and 4.7 s, a run on low
-battery 154 s and 7.6 s; the counts do not). Each level of both: the merges, those pruned as descending from a
+against the fresh search's 4.1 s. Each level of both: the merges, those pruned as descending from a
 form rejected on a level above (counted per merge, not per distinct form), the distinct new forms (records),
 and the records by outcome, TooManyStructures, Unbounded and TooLarge by their group's status, Undesignable
 and Designable by verdict.

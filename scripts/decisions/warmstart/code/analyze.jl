@@ -115,8 +115,13 @@ lost500 = sum(c -> budget500(c)[2], classes)
 println("- The largest best-first hit took ", join(("$(hitmax(c)) ($c)" for c in classes), ", "), " enumerations, the ",
         "largest miss ", join(("$(missmax(c)) ($c)" for c in classes), ", "), ". A budget of 500 enumerations loses ",
         lost500 == 0 ? "no hit in any class" : "$lost500 hits", ", and brings 6-6 to $(fmt(budget500("6-6")[1], 0))%.\n")
-@printf("6-6 stratum-4 fresh times modeled as saved / %.1f (median of %d measured, range %.1f-%.1f); %d of %d modeled\n\n",
-        ratio, length(ratios), extrema(ratios)..., count(r -> isnothing(r["fresh_time"]), rows), length(rows))
+modeled = filter(r -> isnothing(r["fresh_time"]), rows)
+@printf("6-6 stratum-4 fresh times modeled as saved / %.1f (median of %d measured, range %.1f-%.1f); %d of %d modeled, whose saved searches took %.1f-%.1f h\n",
+        ratio, length(ratios), extrema(ratios)..., length(modeled), length(rows), (extrema(r["saved_time"] for r in modeled) ./ 3600)...)
+s4(c) = wsum(fresh, filter(r -> r["stratum"] == 4, classrows(c))) / wsum(fresh, classrows(c))
+sampled = filter(c -> any(r -> r["stratum"] == 4, classrows(c)), classes)
+println("Stratum 4, the slowest 5% of a sampled class's pairs, takes ", join(("$(pct(s4(c))) ($c)" for c in sampled), ", "),
+        " of the class's full search time\n")
 
 println("(1) :all vs :cross, breadth, witness: pairs (weighted share of the class)")
 @printf("%-7s %5s | %-14s %-14s %-14s %-14s | %-22s\n", "class", "pairs", "both hit", ":all only", ":cross only", "both miss", "time :all / :cross")
